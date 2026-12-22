@@ -28,7 +28,7 @@ def audio_features(audio, rate, time):
     return features
 
 
-def visual_features(frames, row):
+def visual_features(frames, row, extended=False):
     height, width = frames[-1].shape
     x1, y1, x2, y2 = (float(row[key]) for key in ("x1", "y1", "x2", "y2"))
     left = max(0, min(width - 1, round(x1)))
@@ -44,15 +44,24 @@ def visual_features(frames, row):
     upper = differences[:, 4:16, 5:27]
     appearance = crops[-1][18:29, 7:25]
     motion = mouth.mean()
-    return np.array([
+    features = [
         motion, upper.mean(), motion / (1 + upper.mean()),
         mouth.max(axis=0).mean(), mouth[-1].mean(), mouth.std(),
         appearance.std(), np.abs(np.diff(appearance, axis=0)).mean(),
         np.log1p(max(0, float(row["face_px"]))),
-    ], dtype=np.float32)
+    ]
+    if extended:
+        structure = crops[-1]
+        for y in (16, 21, 26):
+            band = structure[y:y + 5, 7:25]
+            change = differences[:, y:y + 5, 7:25]
+            features.extend((band.mean(), band.std(), change.mean(), np.percentile(change, 90)))
+        central = appearance[2:9, 3:-3]
+        features.extend((np.percentile(central, 10), np.percentile(central, 90), np.max(mouth.mean(axis=(1, 2)))))
+    return np.asarray(features, dtype=np.float32)
 
 
-def samples(root, variant):
+def samples(root, variant, extended=False):
     meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
     clips = root / "clips"
     with (root / "faces.csv").open(newline="", encoding="utf-8") as stream:
@@ -66,7 +75,7 @@ def samples(root, variant):
         fps = float(meta["clips"][clip]["fps"])
         video = cv2.VideoCapture(str(clips / f"{clip}.mp4"))
         frames = deque(maxlen=5)
-        history = defaultdict(lambda: deque(maxlen=4))
+        history = defaultdict(lambda: deque(maxlen=8 if extended else 4))
         frame_index = -1
         try:
             for time, detections in groupby(track_rows, key=lambda row: float(row["t_s"])):
@@ -78,13 +87,20 @@ def samples(root, variant):
                     frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
                     frame_index += 1
                 sound = audio_features(audio, rate, time) if rate else []
-                for row in detections:
+                current = [(row, visual_features(frames, row, extended)) for row in detections]
+                population = max(visual[2] for _, visual in current)
+                for row, visual in current:
                     track = history[row["face_id"]]
-                    while track and time - track[0][0] > 0.81:
+                    while track and time - track[0][0] > (1.61 if extended else 0.81):
                         track.popleft()
-                    visual = visual_features(frames, row)
                     track.append((time, visual))
-                    previous = np.mean([item[1] for item in track], axis=0)
+                    values = np.stack([item[1] for item in track])
+                    previous = values.mean(axis=0)
+                    if extended:
+                        previous = np.concatenate((
+                            previous, values.std(axis=0), values[-min(3, len(values))] - visual,
+                            [visual[2] / max(population, 1e-6), len(current), len(track)],
+                        ))
                     yield row, np.concatenate((visual, previous, sound))
         finally:
             video.release()
@@ -92,9 +108,27 @@ def samples(root, variant):
 
 def detect(root, variant):
     with np.load(MODELS / f"asd_{variant}.npz") as model:
-        weights = model["weights"][0]
-        bias = model["bias"].item()
-    for row, features in samples(root, variant):
-        logit = float(weights @ features + bias)
+        parameters = dict(model)
+    extended = "trees" in parameters
+    cutoff = parameters.get("cutoff", np.array(0.5)).item()
+    for row, features in samples(root, variant, extended=extended):
+        if extended:
+            logit = tree_logit(parameters["trees"], parameters["bias"].item(), features)
+        else:
+            logit = float(parameters["weights"][0] @ features + parameters["bias"].item())
         score = 1 / (1 + np.exp(-np.clip(logit, -40, 40)))
-        yield row["clip_id"], row["t_s"], row["face_id"], f"{score:.8f}", int(score >= 0.5)
+        yield row["clip_id"], row["t_s"], row["face_id"], f"{score:.8f}", int(score >= cutoff)
+
+
+def tree_logit(trees, bias, features):
+    indices = np.arange(len(trees))
+    positions = np.zeros(len(trees), dtype=np.intp)
+    nodes = trees[indices, positions]
+    while not nodes["is_leaf"].all():
+        children = np.where(
+            features[nodes["feature_idx"]] <= nodes["num_threshold"],
+            nodes["left"], nodes["right"],
+        )
+        positions = np.where(nodes["is_leaf"], positions, children)
+        nodes = trees[indices, positions]
+    return bias + nodes["value"].sum()

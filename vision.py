@@ -39,27 +39,62 @@ def classify(task, root):
         weights = model["weights"]
         bias = model["bias"]
         classes = model["classes"]
+    face_embedding = weights.shape[1] > HOG.getDescriptorSize() + 16 * 16
     for path in sorted((root / "img").glob("*.jpg")):
-        features = classification_features(task, read_image(path))
+        image = read_image(path)
+        if task == "gestures" and weights.shape[1] == 2560:
+            features = object_features(image)
+        else:
+            features = classification_features(task, image, face_embedding=face_embedding)
         yield path.stem, classes[(weights @ features + bias).argmax()]
 
 
-def classification_features(task, image):
-    return object_features(image) if task == "gestures" else image_features(image)
+def classification_features(task, image, face_embedding=True):
+    if task == "gestures":
+        return gesture_features(image)
+    gradients = image_features(image)
+    if task == "age" and face_embedding:
+        return np.concatenate((gradients, embedding(image, 96)))
+    return gradients
+
+
+def gesture_features(image):
+    rgb = cv2.cvtColor(cv2.resize(image, (256, 192)), cv2.COLOR_BGR2RGB)
+    inputs = rgb.transpose(2, 0, 1)[None].astype(np.float32) / 255
+    predictions = gesture_encoder().run(None, {"input": inputs})[0][0]
+    return (predictions[:, 4:5] * predictions[:, 5:]).max(axis=0)
+
+
+@lru_cache(maxsize=1)
+def gesture_encoder():
+    import onnxruntime
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    return onnxruntime.InferenceSession(
+        (MODELS / "hagrid-yolox.onnx").read_bytes(),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
 
 
 def object_features(image):
+    features = []
+    for view, weight in ((image, 0.75), (object_crop(image), 0.25)):
+        values = embedding(view, 224)
+        features.append(values * (np.sqrt(weight) / max(np.linalg.norm(values), 1e-8)))
+    return np.concatenate(features)
+
+
+def embedding(image, size):
     net = object_encoder()
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    features = []
-    for view, weight in ((image, 0.75), (object_crop(image), 0.25)):
-        rgb = cv2.cvtColor(cv2.resize(view, (224, 224)), cv2.COLOR_BGR2RGB)
-        normalized = (rgb.astype(np.float32) / 255 - mean) / std
-        net.setInput(normalized.transpose(2, 0, 1)[None])
-        values = net.forward("onnx_node!GlobalAveragePool_97").ravel()
-        features.append(values * (np.sqrt(weight) / max(np.linalg.norm(values), 1e-8)))
-    return np.concatenate(features)
+    rgb = cv2.cvtColor(cv2.resize(image, (size, size)), cv2.COLOR_BGR2RGB)
+    normalized = (rgb.astype(np.float32) / 255 - mean) / std
+    net.setInput(normalized.transpose(2, 0, 1)[None])
+    return net.forward("onnx_node!GlobalAveragePool_97").ravel()
 
 
 @lru_cache(maxsize=1)
@@ -94,12 +129,23 @@ def recognize(root):
     with np.load(MODELS / "teach.npz") as model:
         threshold = model["threshold"].item()
         margin = model["margin"].item()
+        centered = "centered" in model
+    center = examples.mean(axis=(0, 1)) * 0.5 if centered else None
+    if centered:
+        examples = normalize_features(examples - center)
     for path in sorted((root / "img").glob("*.jpg")):
-        best, similarity, gap = object_match(examples, object_features(read_image(path)))
+        feature = object_features(read_image(path))
+        if centered:
+            feature = normalize_features(feature - center)
+        best, similarity, gap = object_match(examples, feature, neighbors=1 if centered else 2)
         yield path.stem, labels[best] if similarity >= threshold and gap >= margin else "unknown"
 
 
-def object_match(examples, feature):
-    scores = np.sort(examples @ feature, axis=1)[:, -2:].mean(axis=1)
+def normalize_features(features):
+    return features / np.maximum(np.linalg.norm(features, axis=-1, keepdims=True), 1e-8)
+
+
+def object_match(examples, feature, neighbors=2):
+    scores = np.sort(examples @ feature, axis=1)[:, -neighbors:].mean(axis=1)
     best, second = np.argsort(scores)[-2:][::-1]
     return best, scores[best], scores[best] - scores[second]
