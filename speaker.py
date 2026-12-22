@@ -52,6 +52,18 @@ def visual_features(frames, row, extended=False):
     ]
     if extended:
         structure = crops[-1]
+        # Compare local texture after searching for small head translations.
+        for previous in (crops[0], crops[-min(2, len(crops))]):
+            residuals = []
+            for y in (6, 19):
+                patch = structure[y:y + 10, 7:25]
+                region = previous[y - 3:y + 13, 4:28]
+                similarity = cv2.matchTemplate(region, patch, cv2.TM_CCOEFF_NORMED)
+                residuals.append(1.0 - similarity.max())
+            features.extend((*residuals, residuals[1] / (0.02 + residuals[0])))
+        for y in (18, 21, 24):
+            patch = structure[y:y + 5, 10:22]
+            features.extend((patch.std(), np.abs(np.diff(patch, axis=0)).mean()))
         for y in (16, 21, 26):
             band = structure[y:y + 5, 7:25]
             change = differences[:, y:y + 5, 7:25]

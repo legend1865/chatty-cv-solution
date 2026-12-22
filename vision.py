@@ -149,24 +149,20 @@ def recognize(root):
     ])
     with np.load(MODELS / "teach.npz") as model:
         threshold = model["threshold"].item()
-        margin = model["margin"].item()
-        centered = "centered" in model
-    center = examples.mean(axis=(0, 1)) * 0.5 if centered else None
-    if centered:
-        examples = normalize_features(examples - center)
+    center = examples.mean(axis=(0, 1)) * 0.5
+    examples = normalize_features(examples - center)
     for path in sorted((root / "img").glob("*.jpg")):
-        feature = object_features(read_image(path))
-        if centered:
-            feature = normalize_features(feature - center)
-        best, similarity, gap = object_match(examples, feature, neighbors=1 if centered else 2)
-        yield path.stem, labels[best] if similarity >= threshold and gap >= margin else "unknown"
+        feature = normalize_features(object_features(read_image(path)) - center)
+        best, score = object_match(examples, feature)
+        yield path.stem, labels[best] if score >= threshold else "unknown"
 
 
 def normalize_features(features):
     return features / np.maximum(np.linalg.norm(features, axis=-1, keepdims=True), 1e-8)
 
 
-def object_match(examples, feature, neighbors=2):
-    scores = np.sort(examples @ feature, axis=1)[:, -neighbors:].mean(axis=1)
+def object_match(examples, feature):
+    scores = np.sort(examples @ feature, axis=1)[:, -2:].mean(axis=1)
     best, second = np.argsort(scores)[-2:][::-1]
-    return best, scores[best], scores[best] - scores[second]
+    gap = scores[best] - scores[second]
+    return best, 0.25 * scores[best] + 0.75 * gap

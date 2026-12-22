@@ -28,7 +28,8 @@ def fit(name, features, labels, **extra):
     if name == "mood":
         offsets = {"calm": 1.0}
     scaler = StandardScaler().fit(features)
-    classifier = LogisticRegression(C=1 if name == "gestures" else 0.01, class_weight="balanced", max_iter=500)
+    strength = {"age": 0.0001, "gestures": 1, "mood": 0.01}
+    classifier = LogisticRegression(C=strength[name], class_weight="balanced", max_iter=500)
     classifier.fit(scaler.transform(features), labels)
     weights = classifier.coef_ / scaler.scale_
     np.savez_compressed(
@@ -94,7 +95,7 @@ def train_images(data, task, field):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
         if task == "gestures":
             context.append(embedding(image, 160))
-        views = (image,) if task == "mood" else (image, image[:, ::-1])
+        views = (image,) if task != "gestures" else (image, image[:, ::-1])
         for view in views:
             features.append(classification_features(task, view))
             labels.append(row[field])
@@ -113,7 +114,7 @@ def train_asd(data):
         labels.append(truth[key(row)])
     features = np.stack(features)
     for name, inputs, cutoff in (
-        ("asd_av", features, 0.50), ("asd_v", features[:, :-12], 0.45),
+        ("asd_av", features, 0.45), ("asd_v", features[:, :-12], 0.425),
     ):
         model = HistGradientBoostingClassifier(max_iter=140, max_leaf_nodes=4, random_state=42)
         model.fit(inputs, labels, sample_weight=compute_sample_weight("balanced", labels))
@@ -138,25 +139,14 @@ def train_teach(data):
     center = examples.mean(axis=(0, 1)) * 0.5
     examples = normalize_features(examples - center)
     dev_rows = rows(dev / "labels.csv")
-    results = []
+    unknown_scores = []
     for row in dev_rows:
-        feature = object_features(read_image(root / "img" / f'{row["id"]}.jpg'))
-        results.append(object_match(examples, normalize_features(feature - center), neighbors=1))
-    truth = np.array([row["label"] for row in dev_rows])
-    closest, similarity, gap = np.array(results).T
-    guesses = np.array(labels)[closest.astype(int)]
-    known = truth != "unknown"
-    best = (-np.inf, -np.inf, 0, 0)
-    for threshold in np.linspace(0, 0.95, 96):
-        for margin in np.linspace(0, 0.18, 37):
-            accepted = (similarity >= threshold) & (gap >= margin)
-            known_accuracy = (accepted[known] & (guesses[known] == truth[known])).mean()
-            false_accept = accepted[~known].mean()
-            if false_accept <= 0.20:
-                candidate = (known_accuracy, -false_accept, threshold, margin)
-                best = max(best, candidate)
-    print(f"Teach dev: known accuracy {best[0]:.3f}, unknown accepted {-best[1]:.3f}", flush=True)
-    np.savez_compressed(MODELS / "teach.npz", threshold=best[2], margin=best[3], centered=True)
+        if row["label"] == "unknown":
+            feature = object_features(read_image(root / "img" / f'{row["id"]}.jpg'))
+            _, score = object_match(examples, normalize_features(feature - center))
+            unknown_scores.append(score)
+    threshold = np.quantile(unknown_scores, 0.90)
+    np.savez_compressed(MODELS / "teach.npz", threshold=threshold)
 
 
 def main():
