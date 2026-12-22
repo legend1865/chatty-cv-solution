@@ -10,8 +10,8 @@
 |---|---|---:|---:|
 | age | `age.csv` | 0.00 | 227.36 |
 | mood | `mood.csv` | 0.00 | 59.31 |
-| gestures | `gestures.csv` | 0.00 | 48.82 |
-| teach | `teach.csv` | 0.00 | 24.69 |
+| gestures | `gestures.csv` | 0.00 | 244.30 |
+| teach | `teach.csv` | 0.00 | 92.53 |
 
 Время измерено на Windows, Intel Core i5-9400F, одним запуском на задачу, с учётом старта Python, чтения данных и записи CSV. OpenCV и BLAS настроены на один поток, декодер OpenCV использует настройки по умолчанию. Замеры на Raspberry Pi 5 и итоговая оценка на скрытых данных отсутствуют.
 
@@ -21,15 +21,15 @@
 
 - **Кто говорит.** На текущем кадре вырезается рамка лица. Признаки описывают недавнее движение в области рта относительно верхней части лица, контраст и размер. Вариант AV дополняется энергией четырёх частотных полос в трёх последних окнах по 100 мс. Логистическая регрессия обучена отдельно для каждого варианта. Движение головы может имитировать речь, а общий звук может относиться к другому человеку.
 - **Возраст и мимика.** Локальные градиенты HOG и уменьшенное изображение с выровненной яркостью подаются в сбалансированную логистическую регрессию. Модель мимики валидируется на актёрских выражениях из задания.
-- **Жесты.** Та же схема на целом кадре. Мелкие руки и фон затрудняют классификацию. Выделение области руки могло бы снизить влияние фона.
-- **Узнавание.** Для пяти примеров на каждый предмет строятся гистограммы цветов и HOG. Метка определяется по среднему сходству двух лучших примеров класса и отрыву от следующего класса. Пороги выбраны по `dev`. Сходные цвета у разных объектов могут приводить к ошибкам при слабом освещении или смене ракурса.
+- **Жесты.** Логистическая регрессия на признаках MobileNetV2 из кадра и области рядом с рукой. На внутренней выборке из `dev` макро-F1 составила 0,515 против 0,206 у HOG без отражений при сравнении. Мелкие руки и фон продолжают затруднять классификацию.
+- **Узнавание.** MobileNetV2 извлекает признаки из полного кадра и области рядом с рукой, которую выделяет цветовая маска. Метка определяется по среднему сходству двух лучших примеров класса и отрыву от следующего класса. Пороги выбраны по `dev` с ограничением на долю принятых незнакомых предметов. На `dev` признаки MobileNetV2 дали 17,2% точности на знакомых предметах против 3,1% у гистограмм цвета и HOG.
 
 Чаще всего модели путали следующие пары на `test`.
 
 - **age** — `adult → teen` (1653), `adult → child` (960), `teen → adult` (485).
 - **mood** — `happy → angry` (142), `calm → angry` (116), `angry → sad` (97).
-- **gestures** — `one → peace` (26), `call → like` (23), `one → palm` (23).
-- **teach** — `item11 → unknown` (30), `item12 → unknown` (30), `item03 → unknown` (30).
+- **gestures** — `peace → one` (33), `one → peace` (28), `palm → ok` (27).
+- **teach** — `unknown → item07` (26), `item04 → unknown` (24), `item06 → unknown` (23).
 
 ## Полный вывод штатного счётчика
 
@@ -132,9 +132,9 @@ Details:
 
 ```text
 metric                                           value    threshold   target  verdict  points
-gestures macro F1                               0.2194  >= 0.9          0.97  FAIL      0.00
-gesture palm stop F1                            0.1582  >= 0.95         0.99  FAIL      0.00
-gestures false on no_gesture                    0.6267  <= 0.02        0.005  FAIL*     0.00
+gestures macro F1                               0.4714  >= 0.9          0.97  FAIL      0.00
+gesture palm stop F1                            0.4319  >= 0.95         0.99  FAIL      0.00
+gestures false on no_gesture                    0.1933  <= 0.02        0.005  FAIL*     0.00
 * главная метрика «gestures macro F1» не пройдена - отмеченные строки баллов не дают / main metric failed, marked rows give no points
 task points (mean of the metrics above)           0.00
 
@@ -145,118 +145,115 @@ Details:
  "answers with unknown label (counted wrong)": {},
  "answers for ids not in labels (ignored)": 0,
  "confusion (truth -> predicted: count)": {
-  "call -> call": 48,
-  "call -> dislike": 10,
-  "call -> fist": 5,
-  "call -> like": 23,
-  "call -> no_gesture": 10,
-  "call -> ok": 13,
-  "call -> one": 14,
-  "call -> palm": 9,
-  "call -> peace": 11,
-  "call -> point": 7,
-  "dislike -> call": 4,
-  "dislike -> dislike": 69,
-  "dislike -> fist": 12,
-  "dislike -> like": 8,
-  "dislike -> no_gesture": 10,
-  "dislike -> ok": 6,
-  "dislike -> one": 11,
-  "dislike -> palm": 7,
-  "dislike -> peace": 12,
-  "dislike -> point": 11,
-  "fist -> call": 15,
-  "fist -> dislike": 16,
-  "fist -> fist": 29,
-  "fist -> like": 13,
-  "fist -> no_gesture": 6,
-  "fist -> ok": 15,
-  "fist -> one": 11,
-  "fist -> palm": 19,
-  "fist -> peace": 14,
-  "fist -> point": 12,
-  "like -> call": 18,
-  "like -> dislike": 18,
-  "like -> fist": 11,
-  "like -> like": 25,
-  "like -> no_gesture": 8,
+  "call -> call": 84,
+  "call -> dislike": 14,
+  "call -> fist": 4,
+  "call -> like": 9,
+  "call -> no_gesture": 7,
+  "call -> ok": 7,
+  "call -> one": 10,
+  "call -> palm": 3,
+  "call -> peace": 7,
+  "call -> point": 5,
+  "dislike -> call": 11,
+  "dislike -> dislike": 83,
+  "dislike -> fist": 9,
+  "dislike -> like": 12,
+  "dislike -> no_gesture": 4,
+  "dislike -> ok": 3,
+  "dislike -> one": 10,
+  "dislike -> palm": 6,
+  "dislike -> peace": 5,
+  "dislike -> point": 7,
+  "fist -> call": 8,
+  "fist -> dislike": 7,
+  "fist -> fist": 90,
+  "fist -> like": 3,
+  "fist -> no_gesture": 1,
+  "fist -> ok": 9,
+  "fist -> one": 17,
+  "fist -> palm": 3,
+  "fist -> peace": 7,
+  "fist -> point": 5,
+  "like -> call": 21,
+  "like -> dislike": 10,
+  "like -> fist": 3,
+  "like -> like": 65,
+  "like -> no_gesture": 7,
   "like -> ok": 6,
-  "like -> one": 16,
-  "like -> palm": 18,
-  "like -> peace": 11,
-  "like -> point": 19,
-  "no_gesture -> call": 13,
-  "no_gesture -> dislike": 10,
-  "no_gesture -> fist": 12,
-  "no_gesture -> like": 18,
-  "no_gesture -> no_gesture": 56,
-  "no_gesture -> ok": 6,
-  "no_gesture -> one": 6,
-  "no_gesture -> palm": 11,
-  "no_gesture -> peace": 5,
-  "no_gesture -> point": 13,
-  "ok -> call": 16,
-  "ok -> dislike": 11,
-  "ok -> fist": 17,
-  "ok -> like": 14,
-  "ok -> no_gesture": 13,
-  "ok -> ok": 20,
-  "ok -> one": 14,
-  "ok -> palm": 17,
+  "like -> one": 8,
+  "like -> palm": 12,
+  "like -> peace": 8,
+  "like -> point": 10,
+  "no_gesture -> call": 7,
+  "no_gesture -> dislike": 4,
+  "no_gesture -> like": 5,
+  "no_gesture -> no_gesture": 121,
+  "no_gesture -> ok": 1,
+  "no_gesture -> one": 4,
+  "no_gesture -> palm": 1,
+  "no_gesture -> peace": 2,
+  "no_gesture -> point": 5,
+  "ok -> call": 6,
+  "ok -> dislike": 7,
+  "ok -> fist": 13,
+  "ok -> like": 8,
+  "ok -> no_gesture": 2,
+  "ok -> ok": 52,
+  "ok -> one": 18,
+  "ok -> palm": 25,
   "ok -> peace": 15,
-  "ok -> point": 13,
-  "one -> call": 8,
-  "one -> dislike": 12,
-  "one -> fist": 22,
-  "one -> like": 12,
-  "one -> no_gesture": 7,
-  "one -> ok": 12,
-  "one -> one": 15,
-  "one -> palm": 23,
-  "one -> peace": 26,
-  "one -> point": 13,
-  "palm -> call": 17,
-  "palm -> dislike": 8,
-  "palm -> fist": 18,
-  "palm -> like": 13,
-  "palm -> no_gesture": 8,
-  "palm -> ok": 13,
-  "palm -> one": 18,
-  "palm -> palm": 25,
+  "ok -> point": 4,
+  "one -> call": 7,
+  "one -> dislike": 5,
+  "one -> fist": 23,
+  "one -> like": 6,
+  "one -> ok": 7,
+  "one -> one": 47,
+  "one -> palm": 18,
+  "one -> peace": 28,
+  "one -> point": 9,
+  "palm -> call": 9,
+  "palm -> dislike": 4,
+  "palm -> fist": 6,
+  "palm -> like": 3,
+  "palm -> no_gesture": 3,
+  "palm -> ok": 27,
+  "palm -> one": 12,
+  "palm -> palm": 65,
   "palm -> peace": 19,
-  "palm -> point": 11,
-  "peace -> call": 11,
-  "peace -> dislike": 13,
-  "peace -> fist": 15,
-  "peace -> like": 10,
-  "peace -> no_gesture": 12,
-  "peace -> ok": 9,
-  "peace -> one": 20,
-  "peace -> palm": 23,
-  "peace -> peace": 20,
-  "peace -> point": 17,
-  "point -> call": 9,
-  "point -> dislike": 15,
-  "point -> fist": 9,
+  "palm -> point": 2,
+  "peace -> call": 3,
+  "peace -> dislike": 2,
+  "peace -> fist": 10,
+  "peace -> like": 9,
+  "peace -> ok": 25,
+  "peace -> one": 33,
+  "peace -> palm": 16,
+  "peace -> peace": 48,
+  "peace -> point": 4,
+  "point -> call": 6,
+  "point -> dislike": 3,
+  "point -> fist": 3,
   "point -> like": 9,
-  "point -> no_gesture": 21,
-  "point -> ok": 7,
-  "point -> one": 8,
-  "point -> palm": 14,
-  "point -> peace": 6,
-  "point -> point": 52
+  "point -> no_gesture": 17,
+  "point -> ok": 1,
+  "point -> one": 6,
+  "point -> palm": 2,
+  "point -> peace": 3,
+  "point -> point": 100
  },
  "F1 by gesture": {
-  "call": 0.3106796116504854,
-  "dislike": 0.41566265060240964,
-  "fist": 0.19333333333333333,
-  "like": 0.1694915254237288,
-  "no_gesture": 0.37209302325581395,
-  "ok": 0.1556420233463035,
-  "one": 0.10600706713780919,
-  "palm": 0.15822784810126583,
-  "peace": 0.1384083044982699,
-  "point": 0.3270440251572327
+  "call": 0.5384615384615384,
+  "dislike": 0.5743944636678201,
+  "fist": 0.5787781350482315,
+  "like": 0.4659498207885305,
+  "no_gesture": 0.7756410256410257,
+  "ok": 0.3611111111111111,
+  "one": 0.2984126984126984,
+  "palm": 0.4318936877076412,
+  "peace": 0.3287671232876712,
+  "point": 0.6644518272425249
  }
 }
 ```
@@ -265,8 +262,8 @@ Details:
 
 ```text
 metric                                           value    threshold   target  verdict  points
-teach known accuracy                            0.0000  >= 0.45          0.8  FAIL      0.00
-teach unknown accepted                          0.0000  <= 0.2          0.05  PASS*     0.00
+teach known accuracy                            0.1222  >= 0.45          0.8  FAIL      0.00
+teach unknown accepted                          0.3467  <= 0.2          0.05  FAIL*     0.00
 * главная метрика «teach known accuracy» не пройдена - отмеченные строки баллов не дают / main metric failed, marked rows give no points
 task points (mean of the metrics above)           0.00
 
@@ -280,6 +277,6 @@ Details:
 
 ## Веса и лицензии
 
-Размеры файлов весов и порогов — `age.npz` 22.7 КиБ, `gestures.npz` 74.1 КиБ, `mood.npz` 30.0 КиБ, `teach.npz` 0.4 КиБ.
+Размеры файлов весов и порогов — `age.npz` 22.7 КиБ, `gestures.npz` 93.9 КиБ, `mobilenetv2-12.onnx` 13637.3 КиБ, `mood.npz` 30.0 КиБ, `teach.npz` 0.4 КиБ.
 
 Источники, условия использования и состав обучения перечислены в [TRAINING.md](TRAINING.md).

@@ -11,7 +11,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from speaker import samples
-from vision import MODELS, image_features, object_features, object_match, read_image
+from vision import MODELS, classification_features, object_features, object_match, read_image
 
 
 def rows(path):
@@ -36,7 +36,10 @@ def train_images(data, task, field):
     features, labels = [], []
     for row in rows(dev / "labels.csv"):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
-        features.extend((image_features(image), image_features(image[:, ::-1])))
+        features.extend((
+            classification_features(task, image),
+            classification_features(task, image[:, ::-1]),
+        ))
         labels.extend((row[field], row[field]))
     fit(task, np.stack(features), np.array(labels))
 
@@ -70,15 +73,17 @@ def train_teach(data):
     closest, similarity, gap = np.array(results).T
     guesses = np.array(labels)[closest.astype(int)]
     known = truth != "unknown"
-    best = (-np.inf, 0, 0)
-    for threshold in np.linspace(0.35, 0.9, 56):
+    best = (-np.inf, -np.inf, 0, 0)
+    for threshold in np.linspace(0, 0.95, 96):
         for margin in np.linspace(0, 0.12, 31):
             accepted = (similarity >= threshold) & (gap >= margin)
             known_accuracy = (accepted[known] & (guesses[known] == truth[known])).mean()
             false_accept = accepted[~known].mean()
-            candidate = (known_accuracy - false_accept, threshold, margin)
-            best = max(best, candidate)
-    np.savez_compressed(MODELS / "teach.npz", threshold=best[1], margin=best[2])
+            if false_accept <= 0.20:
+                candidate = (known_accuracy, -false_accept, threshold, margin)
+                best = max(best, candidate)
+    print(f"Teach dev: known accuracy {best[0]:.3f}, unknown accepted {-best[1]:.3f}", flush=True)
+    np.savez_compressed(MODELS / "teach.npz", threshold=best[2], margin=best[3])
 
 
 def main():

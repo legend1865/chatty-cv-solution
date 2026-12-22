@@ -1,14 +1,14 @@
 # Данные и веса
 
-Все параметры обучения и калибровки получены на `dev` из архива Chatty CV v1. Размеченная часть `test` использовалась для подсчёта метрик. Предобученных внешних весов нет.
+Параметры классификаторов и пороги получены на `dev` из архива Chatty CV v1. Размеченная часть `test` использовалась для подсчёта метрик.
 
 | Задача | Источник и часть | Параметры |
 |---|---|---|
 | ASD | Фильмы и разметка из `data/asd/dev`, клипы собраны штатным скриптом. [AVA-ActiveSpeaker](https://sites.research.google/gr/ava/download/) | Две бинарные логистические регрессии |
 | Возраст | Преобразованные кадры из `data/age/dev`. [FairFace train](https://github.com/joojs/fairface) | Многоклассовая логистическая регрессия |
 | Мимика | Актёры из `data/mood/dev`. [CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D) | Многоклассовая логистическая регрессия |
-| Жесты | Кадры из `data/gestures/dev`. [HaGRIDv2](https://github.com/hukenovs/hagrid) | Многоклассовая логистическая регрессия |
-| Узнавание | Эпизод из `data/teach/dev`. [CORe50](https://vlomonaco.github.io/core50/index.html) | Порог сходства и порог отрыва от второго класса. Примеры объектов извлекаются заново из `input/train` при каждом запуске |
+| Жесты | Кадры из `data/gestures/dev` и предобучение на ImageNet ILSVRC 2012. [HaGRIDv2](https://github.com/hukenovs/hagrid) | Многоклассовая логистическая регрессия на признаках MobileNetV2 opset 12 |
+| Узнавание | Эпизод из `data/teach/dev` и предобучение на ImageNet ILSVRC 2012. [CORe50](https://vlomonaco.github.io/core50/index.html) | MobileNetV2 opset 12 из ONNX Model Zoo, Apache 2.0. Примеры объектов извлекаются заново из `input/train` при каждом запуске. [Карточка весов](https://huggingface.co/onnxmodelzoo/mobilenetv2-12) |
 
 Точный состав выборок указан в манифестах и разметке архива. Для классификаторов признаки стандартизируются на `dev`; преобразование свёрнуто в веса и смещения при экспорте.
 

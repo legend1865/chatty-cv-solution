@@ -1,4 +1,5 @@
 import csv
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -39,24 +40,49 @@ def classify(task, root):
         bias = model["bias"]
         classes = model["classes"]
     for path in sorted((root / "img").glob("*.jpg")):
-        features = image_features(read_image(path))
+        features = classification_features(task, read_image(path))
         yield path.stem, classes[(weights @ features + bias).argmax()]
 
 
+def classification_features(task, image):
+    return object_features(image) if task == "gestures" else image_features(image)
+
+
 def object_features(image):
-    # Focus on the held object and retain coarse spatial color information.
-    height, width = image.shape[:2]
-    crop = image[height // 6 : height * 5 // 6, width // 5 : width * 4 // 5]
-    crop = cv2.resize(crop, (128, 128), interpolation=cv2.INTER_AREA)
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    regions = [hsv, hsv[32:96, 32:96], hsv[:64], hsv[64:]]
-    histograms = []
-    for region in regions:
-        hist = cv2.calcHist([region], [0, 1, 2], None, [12, 4, 4], [0, 180, 0, 256, 0, 256])
-        histograms.append(np.sqrt(hist.ravel() / hist.sum()))
-    color = np.concatenate(histograms) / np.sqrt(len(regions))
-    shape = HOG.compute(cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (64, 64))).ravel()
-    return np.concatenate((color * 0.9, shape * (0.44 / max(np.linalg.norm(shape), 1e-6))))
+    net = object_encoder()
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    features = []
+    for view, weight in ((image, 0.75), (object_crop(image), 0.25)):
+        rgb = cv2.cvtColor(cv2.resize(view, (224, 224)), cv2.COLOR_BGR2RGB)
+        normalized = (rgb.astype(np.float32) / 255 - mean) / std
+        net.setInput(normalized.transpose(2, 0, 1)[None])
+        values = net.forward("onnx_node!GlobalAveragePool_97").ravel()
+        features.append(values * (np.sqrt(weight) / max(np.linalg.norm(values), 1e-8)))
+    return np.concatenate(features)
+
+
+@lru_cache(maxsize=1)
+def object_encoder():
+    return cv2.dnn.readNetFromONNX((MODELS / "mobilenetv2-12.onnx").read_bytes())
+
+
+def object_crop(image):
+    frame = cv2.resize(image, (192, 144), interpolation=cv2.INTER_AREA)
+    chroma = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
+    skin = cv2.inRange(chroma, (35, 136, 76), (255, 180, 130))
+    skin = cv2.morphologyEx(skin, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(skin)
+    center_x, center_y = 96, 72
+    if count > 1:
+        component = 1 + stats[1:, cv2.CC_STAT_AREA].argmax()
+        y, x = np.where(labels == component)
+        if 110 <= len(x) <= 4600:
+            distance = (x - center_x) ** 2 + (y - center_y) ** 2
+            tip = distance <= np.percentile(distance, 14)
+            center_x = int(np.clip(x[tip].mean(), 36, 156))
+            center_y = int(np.clip(y[tip].mean(), 36, 108))
+    return cv2.resize(frame[center_y - 36:center_y + 36, center_x - 36:center_x + 36], (128, 128))
 
 
 def recognize(root):

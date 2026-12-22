@@ -17,15 +17,47 @@ jobs:
           test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' chatty-cv-solution:latest)" = linux/arm64
       - name: Smoke test offline
         run: |
-          mkdir -p smoke/in/img smoke/out
+          mkdir -p smoke/in/img smoke/in/clips smoke/in/train/{item01,item02} smoke/out
           docker run --rm --network none --read-only chatty-cv-solution:latest \
             python -c "import numpy as np; from pathlib import Path; files=sorted(p.stem for p in Path('models').glob('*.npz')); assert files == ['age', 'asd_av', 'asd_v', 'gestures', 'mood', 'teach']; assert all(np.load(f'models/{name}.npz').files for name in files)"
           docker run --rm --network none -v "$PWD/smoke/in:/in" chatty-cv-solution:latest \
             python -c "import cv2,numpy as np; assert cv2.imwrite('/in/img/sample.jpg', np.full((64,64,3), 127, np.uint8))"
-          docker run --rm --network none --read-only --cpus 1 --memory 1g \
-            -v "$PWD/smoke/in:/in:ro" -v "$PWD/smoke/out:/out" chatty-cv-solution:latest \
-            /solution/run age /in /out/age.csv
-          test "$(wc -l < smoke/out/age.csv)" = 2
+          for label in item01 item02; do
+            for index in 1 2 3 4 5; do
+              cp smoke/in/img/sample.jpg "smoke/in/train/$label/$index.jpg"
+            done
+          done
+          docker run --rm -i --network none -v "$PWD/smoke/in:/in" chatty-cv-solution:latest python - <<'PY'
+          import json
+          import wave
+          from pathlib import Path
+          import cv2
+          import numpy as np
+
+          root = Path("/in")
+          writer = cv2.VideoWriter(str(root / "clips/sample.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 25, (64, 64))
+          assert writer.isOpened()
+          for index in range(10):
+              writer.write(np.full((64, 64, 3), 120 + index, dtype=np.uint8))
+          writer.release()
+          with wave.open(str(root / "clips/sample.wav"), "wb") as stream:
+              stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+              stream.writeframes(bytes(12800))
+          (root / "meta.json").write_text(json.dumps({"clips": {"sample": {"fps": 25}}}))
+          (root / "faces.csv").write_text("clip_id,t_s,face_id,x1,y1,x2,y2,face_px\nsample,0.2,face,8,8,56,56,48\n")
+          PY
+          for task in age mood gestures teach; do
+            docker run --rm --network none --read-only --cpus 1 --memory 1g \
+              -v "$PWD/smoke/in:/in:ro" -v "$PWD/smoke/out:/out" chatty-cv-solution:latest \
+              /solution/run "$task" /in "/out/$task.csv"
+            test "$(wc -l < "smoke/out/$task.csv")" = 2
+          done
+          for variant in av v; do
+            docker run --rm --network none --read-only --cpus 1 --memory 1g \
+              -v "$PWD/smoke/in:/in:ro" -v "$PWD/smoke/out:/out" chatty-cv-solution:latest \
+              /solution/run asd /in "/out/asd_${variant}.csv" --variant "$variant"
+            test "$(wc -l < "smoke/out/asd_${variant}.csv")" = 2
+          done
       - name: Export image
         run: docker save chatty-cv-solution:latest | gzip > solution.tar.gz
       - uses: actions/upload-artifact@v4

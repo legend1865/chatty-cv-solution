@@ -6,3 +6,6 @@
 !speaker.py
 !models/
 !models/*.npz
+!models/*.onnx
+!models/NOTICE.md
+!models/LICENSE-Apache-2.0.txt
