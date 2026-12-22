@@ -1,0 +1,100 @@
+import csv
+import json
+import wave
+from collections import defaultdict, deque
+from itertools import groupby
+
+import cv2
+import numpy as np
+
+from vision import MODELS
+
+
+def audio_features(audio, rate, time):
+    features = []
+    end = int(rate * time)
+    window = int(rate * 0.1)
+    frequencies = np.fft.rfftfreq(window, 1 / rate)
+    taper = np.hanning(window)
+    for offset in range(3):
+        stop = max(0, end - offset * window)
+        samples = audio[max(0, stop - window):stop]
+        samples = np.pad(samples, (window - len(samples), 0))
+        power = np.abs(np.fft.rfft(samples * taper)) ** 2 / window
+        features.extend(
+            np.log1p(100 * power[(frequencies >= low) & (frequencies < high)].sum())
+            for low, high in ((75, 300), (300, 900), (900, 2600), (2600, 5000))
+        )
+    return features
+
+
+def visual_features(frames, row):
+    height, width = frames[-1].shape
+    x1, y1, x2, y2 = (float(row[key]) for key in ("x1", "y1", "x2", "y2"))
+    left = max(0, min(width - 1, round(x1)))
+    right = max(left + 1, min(width, round(x2)))
+    top = max(0, min(height - 1, round(y1)))
+    bottom = max(top + 1, min(height, round(y2)))
+    crops = [
+        cv2.resize(frame[top:bottom, left:right], (32, 32)).astype(np.float32)
+        for frame in frames
+    ]
+    differences = np.abs(np.diff(crops, axis=0)) if len(crops) > 1 else np.zeros((1, 32, 32))
+    mouth = differences[:, 18:29, 7:25]
+    upper = differences[:, 4:16, 5:27]
+    appearance = crops[-1][18:29, 7:25]
+    motion = mouth.mean()
+    return np.array([
+        motion, upper.mean(), motion / (1 + upper.mean()),
+        mouth.max(axis=0).mean(), mouth[-1].mean(), mouth.std(),
+        appearance.std(), np.abs(np.diff(appearance, axis=0)).mean(),
+        np.log1p(max(0, float(row["face_px"]))),
+    ], dtype=np.float32)
+
+
+def samples(root, variant):
+    meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+    clips = root / "clips"
+    with (root / "faces.csv").open(newline="", encoding="utf-8") as stream:
+        rows = sorted(csv.DictReader(stream), key=lambda row: (row["clip_id"], float(row["t_s"])))
+    for clip, track_rows in groupby(rows, key=lambda row: row["clip_id"]):
+        rate = None
+        if variant == "av":
+            with wave.open(str(clips / f"{clip}.wav"), "rb") as wav:
+                rate = wav.getframerate()
+                audio = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2") / 32768
+        fps = float(meta["clips"][clip]["fps"])
+        video = cv2.VideoCapture(str(clips / f"{clip}.mp4"))
+        frames = deque(maxlen=5)
+        history = defaultdict(lambda: deque(maxlen=4))
+        frame_index = -1
+        try:
+            for time, detections in groupby(track_rows, key=lambda row: float(row["t_s"])):
+                target = round(time * fps)
+                while frame_index < target:
+                    ok, frame = video.read()
+                    if not ok:
+                        raise ValueError(f"{clip}: missing video frame {frame_index + 1}")
+                    frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+                    frame_index += 1
+                sound = audio_features(audio, rate, time) if rate else []
+                for row in detections:
+                    track = history[row["face_id"]]
+                    while track and time - track[0][0] > 0.81:
+                        track.popleft()
+                    visual = visual_features(frames, row)
+                    track.append((time, visual))
+                    previous = np.mean([item[1] for item in track], axis=0)
+                    yield row, np.concatenate((visual, previous, sound))
+        finally:
+            video.release()
+
+
+def detect(root, variant):
+    with np.load(MODELS / f"asd_{variant}.npz") as model:
+        weights = model["weights"][0]
+        bias = model["bias"].item()
+    for row, features in samples(root, variant):
+        logit = float(weights @ features + bias)
+        score = 1 / (1 + np.exp(-np.clip(logit, -40, 40)))
+        yield row["clip_id"], row["t_s"], row["face_id"], f"{score:.8f}", int(score >= 0.5)

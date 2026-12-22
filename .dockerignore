@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!requirements.txt
+!run
+!vision.py
+!speaker.py
+!models/
+!models/*.npz
