@@ -1,13 +1,13 @@
 # Отчёт Chatty CV
 
 Решение legend1865. Тестовый набор из архива Chatty CV v1.
-Промежуточный отчёт. Метрики ASD и образ ARM64 появятся после подготовки клипов.
-
 
 ## Результаты
 
 | Задача | Ответы | Баллы задачи | Время полного запуска, с |
 |---|---|---:|---:|
+| asd_av | `asd_av.csv` | 0.00 | 93.81 |
+| asd_v | `asd_v.csv` | 0.00 | 85.76 |
 | age | `age.csv` | 0.00 | 227.36 |
 | mood | `mood.csv` | 0.00 | 59.31 |
 | gestures | `gestures.csv` | 0.00 | 244.30 |
@@ -16,6 +16,8 @@
 Время измерено на Windows, Intel Core i5-9400F, одним запуском на задачу, с учётом старта Python, чтения данных и записи CSV. OpenCV и BLAS настроены на один поток, декодер OpenCV использует настройки по умолчанию. Замеры на Raspberry Pi 5 и итоговая оценка на скрытых данных отсутствуют.
 
 Модули `pose`, `notebook` и `lips` пропущены.
+
+Проверка причинности штатным сравнением на восьми тестовых клипах дала 82 из 82 совпавших ответов в каждом режиме ASD. Образ `linux/arm64` прошёл офлайн-проверку запуска всех шести режимов на синтетических входах в GitHub Actions.
 
 ## Подход и ограничения
 
@@ -32,6 +34,56 @@
 - **teach** — `unknown → item07` (26), `item04 → unknown` (24), `item06 → unknown` (23).
 
 ## Полный вывод штатного счётчика
+
+### asd_av
+
+```text
+metric                                           value    threshold   target  verdict  points
+ASD mAP                                         0.4623  >= 0.85         0.93  FAIL      0.00
+ASD AUC                                         0.7098  >= 0.9          0.95  FAIL      0.00
+ASD balanced accuracy                           0.6519  >= 0.82          0.9  FAIL      0.00
+ASD balanced accuracy small faces               0.5137  >= 0.7          0.82  FAIL      0.00
+ASD start delay p90 s                           0.5600  <= 0.4           0.2  FAIL*     0.00
+ASD stop delay p90 s                            1.2000  <= 0.4           0.2  FAIL*     0.00
+ASD missed speech segments                      0.1641  <= 0.1          0.03  FAIL*     0.00
+* главная метрика «ASD balanced accuracy» не пройдена - отмеченные строки баллов не дают / main metric failed, marked rows give no points
+task points (mean of the metrics above)           0.00
+
+Details:
+{
+ "rows": 12940,
+ "rows without answer (counted as score 0, not speaking)": 0,
+ "speaking rows": 3498,
+ "small face rows (<60 px)": 2070,
+ "speech segments >= 0.6 s": 195,
+ "variant": "audio+video"
+}
+```
+
+### asd_v
+
+```text
+metric                                           value    threshold   target  verdict  points
+ASD mAP                                         0.4001  >= 0.5          0.75  FAIL      0.00
+ASD AUC                                         0.6585  >= 0.8           0.9  FAIL      0.00
+ASD balanced accuracy                           0.5868  >= 0.72         0.82  FAIL      0.00
+ASD balanced accuracy small faces               0.4965  >= 0.62         0.75  FAIL      0.00
+ASD start delay p90 s                           1.0000  <= 0.6           0.3  FAIL*     0.00
+ASD stop delay p90 s                            3.1600  <= 0.6           0.3  FAIL*     0.00
+ASD missed speech segments                      0.3692  <= 0.25          0.1  FAIL*     0.00
+* главная метрика «ASD balanced accuracy» не пройдена - отмеченные строки баллов не дают / main metric failed, marked rows give no points
+task points (mean of the metrics above)           0.00
+
+Details:
+{
+ "rows": 12940,
+ "rows without answer (counted as score 0, not speaking)": 0,
+ "speaking rows": 3498,
+ "small face rows (<60 px)": 2070,
+ "speech segments >= 0.6 s": 195,
+ "variant": "video only"
+}
+```
 
 ### age
 
@@ -277,6 +329,6 @@ Details:
 
 ## Веса и лицензии
 
-Размеры файлов весов и порогов — `age.npz` 22.7 КиБ, `gestures.npz` 93.9 КиБ, `mobilenetv2-12.onnx` 13637.3 КиБ, `mood.npz` 30.0 КиБ, `teach.npz` 0.4 КиБ.
+Размеры файлов весов и порогов — `age.npz` 22.7 КиБ, `asd_av.npz` 0.7 КиБ, `asd_v.npz` 0.6 КиБ, `gestures.npz` 93.9 КиБ, `mobilenetv2-12.onnx` 13637.3 КиБ, `mood.npz` 30.0 КиБ, `teach.npz` 0.4 КиБ.
 
 Источники, условия использования и состав обучения перечислены в [TRAINING.md](TRAINING.md).
