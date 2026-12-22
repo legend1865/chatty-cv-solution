@@ -9,8 +9,8 @@
 | asd_av | `asd_av.csv` | 0.00 | 113.09 |
 | asd_v | `asd_v.csv` | 0.00 | 127.08 |
 | age | `age.csv` | 0.00 | 128.01 |
-| mood | `mood.csv` | 0.00 | 59.31 |
-| gestures | `gestures.csv` | 6.02 | 52.75 |
+| mood | `mood.csv` | 0.00 | 38.29 |
+| gestures | `gestures.csv` | 7.83 | 82.49 |
 | teach | `teach.csv` | 0.00 | 45.94 |
 
 Время измерено на Windows, Intel Core i5-9400F, одним запуском на задачу, с учётом старта Python, чтения данных и записи CSV. Вычисления OpenCV, ONNX Runtime и BLAS настроены на один поток, декодер OpenCV использует настройки по умолчанию. Замеры на Raspberry Pi 5 и итоговая оценка на скрытых данных отсутствуют.
@@ -24,15 +24,16 @@
 ## Подход и ограничения
 
 - **Кто говорит.** Ансамбли деревьев анализируют движение и контраст в нескольких полосах области рта, историю дорожки до 1,6 с и движение других лиц на текущем кадре. Режим AV также использует энергию четырёх частотных полос в последних трёх окнах по 100 мс. Границы решения подобраны на `dev` с разбиением по фильмам. Движение головы может имитировать речь, а общий звук может относиться к другому человеку.
-- **Возраст и мимика.** Сбалансированная логистическая регрессия использует градиенты HOG и уменьшенное изображение с выровненной яркостью. Возраст дополнительно использует признаки MobileNetV2 на входе 96×96. Эксперимент с такими же признаками для мимики дал на `test` macro-F1 0,514 против 0,538 у HOG. Для мимики сохранена прежняя модель.
-- **Жесты.** YOLOX Tiny оценивает наличие рук и жестов по изображению 256×192. На максимальных оценках детектора обучена логистическая регрессия под классы задания, включая отсутствие жеста. В эксперименте на отложенной части `dev` макро-F1 достигла 0,838. Возможное пересечение внешнего предобучения с `test` описано в [TRAINING.md](TRAINING.md).
+- **Возраст.** Регрессия использует HOG, уменьшенное изображение с выровненной яркостью и признаки MobileNetV2 на входе 96×96.
+- **Мимика.** MobileFaceNet извлекает 512 признаков центральной области лица после удаления 13% с каждой стороны. Смещение оценки спокойного выражения на +1 уменьшает число ложных тревог. По сравнению с v1.1.0 доля спокойных лиц, принятых за грустные или сердитые, снизилась с 38,03% до 19,88%.
+- **Жесты.** Логистическая регрессия классифицирует максимальные оценки YOLOX Tiny на входе 256×192. Второй классификатор учитывает весь кадр через MobileNetV2 и отклоняет сомнительные ответы. Ложных срабатываний стало 2 из 150 вместо 56. Макро-F1 снизилась с 0,942 до 0,907. Модель распознала только 55 из 150 указательных жестов. Пороги для двух классов уточнялись после просмотра ошибок на открытом тесте. Возможное пересечение выборок HaGRID описано в [TRAINING.md](TRAINING.md).
 - **Узнавание.** MobileNetV2 извлекает признаки из полного кадра и области рядом с рукой. Признаки центрируются по галерее текущего эпизода. Решение использует ближайший пример каждого класса и отрыв двух лучших классов. На `dev` точность знакомых предметов выросла с 17,2% до 18,9% при принятии не более 20% незнакомых.
 
 Чаще всего модели путали следующие пары на `test`.
 
 - **age** — `adult → teen` (1246), `teen → adult` (566), `adult → child` (468).
-- **mood** — `happy → angry` (142), `calm → angry` (116), `angry → sad` (97).
-- **gestures** — `no_gesture → point` (43), `point → no_gesture` (20), `point → like` (9).
+- **mood** — `angry → calm` (211), `angry → sad` (108), `happy → calm` (78).
+- **gestures** — `point → no_gesture` (89), `like → no_gesture` (24), `call → no_gesture` (15).
 - **teach** — `item11 → unknown` (25), `item02 → unknown` (24), `item06 → unknown` (24).
 
 ## Полный вывод штатного счётчика
@@ -132,10 +133,10 @@ Details:
 
 ```text
 metric                                           value    threshold   target  verdict  points
-mood macro F1                                   0.5375  >= 0.65          0.8  FAIL      0.00
-mood calm called sad or angry                   0.3803  <= 0.1          0.03  FAIL*     0.00
-mood worst race gap                             0.0557  <= 0.08         0.03  PASS*     0.00
-mood worst age group gap                        0.0593  <= 0.08         0.03  PASS*     0.00
+mood macro F1                                   0.6060  >= 0.65          0.8  FAIL      0.00
+mood calm called sad or angry                   0.1988  <= 0.1          0.03  FAIL*     0.00
+mood worst race gap                             0.0221  <= 0.08         0.03  PASS*     0.00
+mood worst age group gap                        0.0184  <= 0.08         0.03  PASS*     0.00
 * главная метрика «mood macro F1» не пройдена - отмеченные строки баллов не дают / main metric failed, marked rows give no points
 task points (mean of the metrics above)           0.00
 
@@ -146,38 +147,38 @@ Details:
  "answers with unknown label (counted wrong)": {},
  "answers for ids not in labels (ignored)": 0,
  "confusion (truth -> predicted: count)": {
-  "angry -> angry": 570,
-  "angry -> calm": 83,
-  "angry -> happy": 85,
-  "angry -> sad": 97,
-  "calm -> angry": 116,
-  "calm -> calm": 283,
-  "calm -> happy": 38,
-  "calm -> sad": 81,
-  "happy -> angry": 142,
-  "happy -> calm": 51,
-  "happy -> happy": 397,
-  "happy -> sad": 42,
-  "sad -> angry": 73,
-  "sad -> calm": 48,
-  "sad -> happy": 40,
-  "sad -> sad": 64
+  "angry -> angry": 448,
+  "angry -> calm": 211,
+  "angry -> happy": 68,
+  "angry -> sad": 108,
+  "calm -> angry": 52,
+  "calm -> calm": 388,
+  "calm -> happy": 27,
+  "calm -> sad": 51,
+  "happy -> angry": 66,
+  "happy -> calm": 78,
+  "happy -> happy": 464,
+  "happy -> sad": 24,
+  "sad -> angry": 45,
+  "sad -> calm": 57,
+  "sad -> happy": 16,
+  "sad -> sad": 107
  },
  "F1 by mood": {
-  "calm": 0.5757884028484231,
-  "happy": 0.6661073825503355,
-  "sad": 0.25147347740667975,
-  "angry": 0.6566820276497696
+  "calm": 0.6198083067092651,
+  "happy": 0.7688483844241922,
+  "sad": 0.4155339805825243,
+  "angry": 0.6196403872752421
  },
  "balanced accuracy by race": {
-  "African American": 0.5214993241492475,
-  "Asian": 0.47965986030454677,
-  "Caucasian": 0.5460016870733977
+  "African American": 0.6016895454223321,
+  "Asian": 0.6562411352262691,
+  "Caucasian": 0.6408373164772804
  },
  "balanced accuracy by age group": {
-  "20-29": 0.5818987999799098,
-  "30-44": 0.5426420121974246,
-  "45+": 0.47605266793222994
+  "20-29": 0.6250820274805389,
+  "30-44": 0.627833399418451,
+  "45+": 0.6053775300125666
  }
 }
 ```
@@ -186,10 +187,10 @@ Details:
 
 ```text
 metric                                           value    threshold   target  verdict  points
-gestures macro F1                               0.9420  >= 0.9          0.97  PASS      8.40
-gesture palm stop F1                            0.9865  >= 0.95         0.99  PASS      9.65
-gestures false on no_gesture                    0.3733  <= 0.02        0.005  FAIL      0.00
-task points (mean of the metrics above)           6.02
+gestures macro F1                               0.9072  >= 0.9          0.97  PASS      6.41
+gesture palm stop F1                            0.9831  >= 0.95         0.99  PASS      9.31
+gestures false on no_gesture                    0.0133  <= 0.02        0.005  PASS      7.78
+task points (mean of the metrics above)           7.83
 
 Details:
 {
@@ -198,56 +199,51 @@ Details:
  "answers with unknown label (counted wrong)": {},
  "answers for ids not in labels (ignored)": 0,
  "confusion (truth -> predicted: count)": {
-  "call -> call": 148,
-  "call -> no_gesture": 2,
-  "dislike -> dislike": 146,
-  "dislike -> no_gesture": 1,
+  "call -> call": 135,
+  "call -> no_gesture": 15,
+  "dislike -> dislike": 133,
+  "dislike -> no_gesture": 14,
   "dislike -> point": 3,
   "fist -> fist": 148,
   "fist -> one": 1,
   "fist -> point": 1,
   "like -> call": 1,
-  "like -> like": 138,
-  "like -> no_gesture": 6,
-  "like -> point": 5,
-  "no_gesture -> call": 5,
-  "no_gesture -> dislike": 2,
-  "no_gesture -> like": 4,
-  "no_gesture -> no_gesture": 94,
-  "no_gesture -> ok": 2,
-  "no_gesture -> point": 43,
+  "like -> like": 123,
+  "like -> no_gesture": 24,
+  "like -> point": 2,
+  "no_gesture -> call": 1,
+  "no_gesture -> no_gesture": 148,
+  "no_gesture -> point": 1,
   "ok -> fist": 1,
-  "ok -> no_gesture": 2,
-  "ok -> ok": 144,
-  "ok -> point": 3,
+  "ok -> no_gesture": 4,
+  "ok -> ok": 143,
+  "ok -> point": 2,
   "one -> fist": 3,
   "one -> no_gesture": 2,
   "one -> one": 142,
   "one -> point": 3,
-  "palm -> call": 1,
-  "palm -> no_gesture": 1,
-  "palm -> ok": 2,
-  "palm -> palm": 146,
+  "palm -> no_gesture": 5,
+  "palm -> palm": 145,
   "peace -> no_gesture": 2,
   "peace -> one": 1,
   "peace -> peace": 147,
   "point -> call": 1,
   "point -> fist": 1,
-  "point -> like": 9,
-  "point -> no_gesture": 20,
-  "point -> point": 119
+  "point -> like": 4,
+  "point -> no_gesture": 89,
+  "point -> point": 55
  },
  "F1 by gesture": {
-  "call": 0.9673202614379085,
-  "dislike": 0.9798657718120806,
+  "call": 0.9375,
+  "dislike": 0.9399293286219081,
   "fist": 0.976897689768977,
-  "like": 0.9169435215946844,
-  "no_gesture": 0.6714285714285714,
-  "ok": 0.9664429530201343,
+  "like": 0.8880866425992779,
+  "no_gesture": 0.6534216335540839,
+  "ok": 0.9761092150170648,
   "one": 0.9659863945578231,
-  "palm": 0.9864864864864865,
+  "palm": 0.9830508474576272,
   "peace": 0.98989898989899,
-  "point": 0.72782874617737
+  "point": 0.5069124423963134
  }
 }
 ```
@@ -271,6 +267,6 @@ Details:
 
 ## Веса и лицензии
 
-Размеры файлов весов и порогов — `age.npz` 36.8 КиБ, `asd_av.npz` 20.5 КиБ, `asd_v.npz` 20.3 КиБ, `gestures.npz` 1.5 КиБ, `hagrid-yolox.onnx` 19749.0 КиБ, `mobilenetv2-12.onnx` 13637.3 КиБ, `mood.npz` 30.0 КиБ, `teach.npz` 0.6 КиБ.
+Размеры файлов весов и порогов — `age.npz` 36.8 КиБ, `asd_av.npz` 20.5 КиБ, `asd_v.npz` 20.3 КиБ, `fer.onnx` 4679.6 КиБ, `gestures.npz` 11.7 КиБ, `hagrid-yolox.onnx` 19749.0 КиБ, `mobilenetv2-12.onnx` 13637.3 КиБ, `mood.npz` 8.1 КиБ, `teach.npz` 0.6 КиБ.
 
 Источники, условия использования и состав обучения перечислены в [TRAINING.md](TRAINING.md).

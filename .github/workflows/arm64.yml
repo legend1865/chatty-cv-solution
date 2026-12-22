@@ -11,6 +11,15 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Show locally measured test metrics
+        run: |
+          {
+            echo '## Метрики из локального отчёта на test'
+            echo 'В Actions проверяется запуск на синтетических данных. Исходная выборка не загружается.'
+            echo '~~~text'
+            grep -E '^(metric |.* (PASS|FAIL)\*? +[0-9])' results_template.md
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build and verify architecture
         run: |
           docker build --platform linux/arm64 -t chatty-cv-solution:latest .

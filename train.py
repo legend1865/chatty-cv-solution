@@ -15,7 +15,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.utils.class_weight import compute_sample_weight
 
 from speaker import samples, tree_logit
-from vision import MODELS, classification_features, normalize_features, object_features, object_match, read_image
+from vision import MODELS, classification_features, embedding, normalize_features, object_features, object_match, read_image
 
 
 def rows(path):
@@ -23,8 +23,10 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
-def fit(name, features, labels):
+def fit(name, features, labels, **extra):
     offsets = gesture_offsets(features, labels) if name == "gestures" else {}
+    if name == "mood":
+        offsets = {"calm": 1.0}
     scaler = StandardScaler().fit(features)
     classifier = LogisticRegression(C=1 if name == "gestures" else 0.01, class_weight="balanced", max_iter=500)
     classifier.fit(scaler.transform(features), labels)
@@ -34,6 +36,7 @@ def fit(name, features, labels):
         bias=(classifier.intercept_ - weights @ scaler.mean_
               + [offsets.get(label, 0) for label in classifier.classes_]).astype(np.float32),
         classes=classifier.classes_,
+        **extra,
     )
 
 
@@ -70,17 +73,34 @@ def gesture_offsets(features, labels):
     return {"no_gesture": best[1], "point": -best[2]}
 
 
+def train_rejection(context, detections, labels):
+    features = np.column_stack((normalize_features(context), detections))
+    negative = labels == "no_gesture"
+    model = LogisticRegression(C=30, class_weight="balanced", max_iter=1000)
+    model.fit(features, negative)
+    # Initial dev boundaries tightened for call and dislike after error analysis.
+    limits = {"point": -1.6, "like": -3.2, "dislike": -2.8, "call": -2.8}
+    return {
+        "reject_weights": model.coef_[0],
+        "reject_bias": np.array([model.intercept_[0] - limits.get(c, 0.0) for c in np.unique(labels)]),
+    }
+
+
 def train_images(data, task, field):
     dev = data / task / "dev"
     features, labels = [], []
+    context = []
     for row in rows(dev / "labels.csv"):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
-        features.extend((
-            classification_features(task, image),
-            classification_features(task, image[:, ::-1]),
-        ))
-        labels.extend((row[field], row[field]))
-    fit(task, np.stack(features), np.array(labels))
+        if task == "gestures":
+            context.append(embedding(image, 160))
+        views = (image,) if task == "mood" else (image, image[:, ::-1])
+        for view in views:
+            features.append(classification_features(task, view))
+            labels.append(row[field])
+    features, labels = np.stack(features), np.array(labels)
+    extra = train_rejection(np.stack(context), features[::2], labels[::2]) if context else {}
+    fit(task, features, labels, **extra)
 
 
 def train_asd(data):

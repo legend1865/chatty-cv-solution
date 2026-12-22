@@ -39,6 +39,8 @@ def classify(task, root):
         weights = model["weights"]
         bias = model["bias"]
         classes = model["classes"]
+        reject_weights = model.get("reject_weights")
+        reject_bias = model.get("reject_bias")
     face_embedding = weights.shape[1] > HOG.getDescriptorSize() + 16 * 16
     for path in sorted((root / "img").glob("*.jpg")):
         image = read_image(path)
@@ -46,16 +48,35 @@ def classify(task, root):
             features = object_features(image)
         else:
             features = classification_features(task, image, face_embedding=face_embedding)
-        yield path.stem, classes[(weights @ features + bias).argmax()]
+        index = (weights @ features + bias).argmax()
+        label = classes[index]
+        if reject_weights is not None and label != "no_gesture":
+            context = np.concatenate((normalize_features(embedding(image, 160)), features))
+            if reject_weights @ context + reject_bias[index] >= 0:
+                label = "no_gesture"
+        yield path.stem, label
 
 
 def classification_features(task, image, face_embedding=True):
     if task == "gestures":
         return gesture_features(image)
+    if task == "mood":
+        h, w = image.shape[:2]
+        a, b = int(h * 0.13), int(w * 0.13)
+        net = expression_encoder()
+        net.setInput(cv2.dnn.blobFromImage(
+            image[a:h-a, b:w-b], 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True
+        ))
+        return net.forward("onnx_node_output_0!481").ravel()
     gradients = image_features(image)
     if task == "age" and face_embedding:
         return np.concatenate((gradients, embedding(image, 96)))
     return gradients
+
+
+@lru_cache(maxsize=1)
+def expression_encoder():
+    return cv2.dnn.readNetFromONNX((MODELS / "fer.onnx").read_bytes())
 
 
 def gesture_features(image):
