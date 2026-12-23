@@ -17,3 +17,7 @@
 ## Silero VAD
 
 `silero-vad.onnx` is the unmodified [Silero VAD v5.1.2 ONNX model](https://github.com/snakers4/silero-vad/blob/v5.1.2/src/silero_vad/data/silero_vad.onnx) distributed by the Silero Team under the MIT license. See LICENSE-MIT-Silero.txt.
+
+## Light-ASD
+
+`light-visual.onnx` is adapted from [Light-ASD, pretrain_AVA_CVPR.model](https://github.com/Junhua-Liao/Light-ASD/blob/ed38c232de5efe0261dbd68627c0ade7cdfe14eb/weight/pretrain_AVA_CVPR.model), copyright (c) 2023 Liao Junhua. See LICENSE-MIT-Light-ASD.txt. The export keeps the visual encoder and visual classification head, folds batch normalization and expresses the separable 3D convolutions as 2D operations.

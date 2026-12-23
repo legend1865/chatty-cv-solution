@@ -155,7 +155,7 @@ def train_asd(data):
         labels.append(truth[key(row)])
     features = np.stack(features)
     for name, inputs, cutoff in (
-        ("asd_av", features, 0.475), ("asd_v", features[:, :-AUDIO_WIDTH], 0.425),
+        ("asd_av", features, 0.475), ("asd_v", features[:, :-AUDIO_WIDTH], 0.45),
     ):
         model = HistGradientBoostingClassifier(max_iter=140, max_leaf_nodes=4, random_state=42)
         model.fit(inputs, labels, sample_weight=compute_sample_weight("balanced", labels))

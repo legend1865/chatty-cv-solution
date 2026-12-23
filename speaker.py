@@ -10,7 +10,7 @@ import numpy as np
 from vision import MODELS, onnx_encoder
 
 VAD_WINDOWS = (1, 4, 10, 20, 40)
-AUDIO_WIDTH = 12 + len(VAD_WINDOWS)
+AUDIO_WIDTH = 12 + 2 * len(VAD_WINDOWS)
 
 
 class SpeechHistory:
@@ -125,6 +125,23 @@ def track_dynamics(track):
     ))
 
 
+def lip_features(frames, row, track):
+    height, width = frames[-1].shape
+    left, top, right, bottom = (round(float(row[k])) for k in ("x1", "y1", "x2", "y2"))
+    left = min(max(left, 0), width - 1)
+    top = min(max(top, 0), height - 1)
+    right = max(left + 1, min(right, width))
+    bottom = max(top + 1, min(bottom, height))
+    crops = [cv2.resize(frame[top:bottom, left:right], (96, 96)) for frame in frames]
+    video = np.stack([crops[0]] * (12 - len(crops)) + crops).astype(np.float32)
+    net = onnx_encoder("light-visual.onnx")
+    logits = net.run(["logits"], {"video": video})[0]
+    scores = logits[:, 1] - logits[:, 0]
+    track.append(scores[4:9].mean())
+    summary = [np.mean(track), np.mean(list(track)[-3:]), np.std(track), track[-1]]
+    return np.concatenate((scores, summary))
+
+
 def samples(root, variant, extended=False):
     meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
     clips = root / "clips"
@@ -139,21 +156,28 @@ def samples(root, variant, extended=False):
             speech = SpeechHistory(audio, rate)
         fps = float(meta["clips"][clip]["fps"])
         video = cv2.VideoCapture(str(clips / f"{clip}.mp4"))
-        frames = deque(maxlen=5)
+        frames = deque(maxlen=12)
+        lip_history = defaultdict(lambda: deque(maxlen=6))
         history = defaultdict(lambda: deque(maxlen=8 if extended else 4))
         baseline = defaultdict(lambda: deque(maxlen=25))
         frame_index = -1
         try:
             for time, detections in groupby(track_rows, key=lambda row: float(row["t_s"])):
                 target = round(time * fps)
-                while frame_index < target:
+                # Four extra frames fit inside the allowed 200 ms, including rounding.
+                end = min(target + 4, int((time + 0.2) * fps))
+                while frame_index < end:
                     ok, frame = video.read()
-                    if not ok:
+                    if not ok and (not frames or frame_index < target):
                         raise ValueError(f"{clip}: missing video frame {frame_index + 1}")
-                    frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+                    frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if ok else frames[-1])
                     frame_index += 1
-                sound = audio_features(audio, rate, time) + speech.features(time) if rate else []
-                current = [(row, visual_features(frames, row, extended)) for row in detections]
+                past = list(frames)[:len(frames) - (end - target)][-5:]
+                sound = []
+                if rate:
+                    sound = audio_features(audio, rate, time) + speech.features(time)
+                    sound += speech.features(time + 0.18)
+                current = [(row, visual_features(past, row, extended)) for row in detections]
                 population = max(visual[2] for _, visual in current)
                 for row, visual in current:
                     track = history[row["face_id"]]
@@ -174,7 +198,8 @@ def samples(root, variant, extended=False):
                         context = np.concatenate((
                             track_dynamics(recent), track_context(recent, [v for _, v in current]),
                         ))
-                    yield row, np.concatenate((context, visual, previous, sound))
+                    lips = lip_features(frames, row, lip_history[row["face_id"]])
+                    yield row, np.concatenate((lips, context, visual, previous, sound))
         finally:
             video.release()
 

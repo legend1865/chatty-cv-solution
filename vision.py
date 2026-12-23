@@ -131,7 +131,7 @@ def gesture_features(image):
     return (predictions[:, 4:5] * predictions[:, 5:]).max(axis=0)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def onnx_encoder(filename):
     import onnxruntime
 

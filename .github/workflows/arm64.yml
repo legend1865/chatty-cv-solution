@@ -44,16 +44,20 @@ jobs:
           import numpy as np
 
           root = Path("/in")
-          writer = cv2.VideoWriter(str(root / "clips/sample.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 25, (64, 64))
+          writer = cv2.VideoWriter(str(root / "clips/sample.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 25, (640, 480))
           assert writer.isOpened()
-          for index in range(10):
-              writer.write(np.full((64, 64, 3), 120 + index, dtype=np.uint8))
+          for index in range(600):
+              frame = np.full((480, 640, 3), 120, dtype=np.uint8)
+              cv2.circle(frame, (120, 144), 4 + index % 8, (30, 30, 30), -1)
+              writer.write(frame)
           writer.release()
           with wave.open(str(root / "clips/sample.wav"), "wb") as stream:
               stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-              stream.writeframes(bytes(12800))
+              stream.writeframes(bytes(24 * 16000 * 2))
           (root / "meta.json").write_text(json.dumps({"clips": {"sample": {"fps": 25}}}))
-          (root / "faces.csv").write_text("clip_id,t_s,face_id,x1,y1,x2,y2,face_px\nsample,0.2,face,8,8,56,56,48\n")
+          (root / "faces.csv").write_text("clip_id,t_s,face_id,x1,y1,x2,y2,face_px\n" + "".join(
+              f"sample,{i/5:.1f},face,60,60,180,180,120\n" for i in range(120)
+          ))
           PY
           for task in age mood gestures teach; do
             docker run --rm --network none --read-only --cpus 1 --memory 1g \
@@ -62,10 +66,14 @@ jobs:
             test "$(wc -l < "smoke/out/$task.csv")" = 2
           done
           for variant in av v; do
+            if [ "$variant" = v ]; then mv smoke/in/clips/sample.wav smoke/sample.wav; fi
+            start=$(date +%s%N)
             docker run --rm --network none --read-only --cpus 1 --memory 1g \
               -v "$PWD/smoke/in:/in:ro" -v "$PWD/smoke/out:/out" chatty-cv-solution:latest \
               /solution/run asd /in "/out/asd_${variant}.csv" --variant "$variant"
-            test "$(wc -l < "smoke/out/asd_${variant}.csv")" = 2
+            elapsed=$(( ($(date +%s%N) - start) / 1000000 ))
+            test "$(wc -l < "smoke/out/asd_${variant}.csv")" = 121
+            echo "- ASD $variant, 24 s synthetic clip, one face, cold start $elapsed ms" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Benchmark synthetic faces on ARM64
         run: |
