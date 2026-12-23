@@ -6,7 +6,9 @@
 !speaker.py
 !models/
 !models/*.npz
+models/age.npz
 !models/*.onnx
 !models/NOTICE.md
 !models/LICENSE-Apache-2.0.txt
 !models/LICENSE-MIT-YOLOX.txt
+!models/LICENSE-MIT-FairFace.txt

@@ -7,7 +7,6 @@ import numpy as np
 
 cv2.setNumThreads(1)
 MODELS = Path(__file__).resolve().parent / "models"
-HOG = cv2.HOGDescriptor((64, 64), (16, 16), (8, 8), (8, 8), 9)
 
 
 def read_image(path):
@@ -26,52 +25,57 @@ def write_csv(path, fields, rows):
         writer.writerows(rows)
 
 
-def image_features(image):
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    gray = cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA)
-    gray = cv2.equalizeHist(gray)
-    pixels = cv2.resize(gray, (16, 16), interpolation=cv2.INTER_AREA)
-    return np.concatenate((HOG.compute(gray).ravel(), pixels.ravel() / 255)).astype(np.float32)
+def classify_age(root):
+    # FairFace bins 0-2, 3-9, 10-19, 20-29, ..., 70+.
+    labels = ("child", "child", "teen") + ("adult",) * 6
+    net = onnx_encoder("fairface-int8.onnx")
+    mean = np.array([0.485, 0.456, 0.406], np.float32)[None, :, None, None]
+    std = np.array([0.229, 0.224, 0.225], np.float32)[None, :, None, None]
+    for path in sorted((root / "img").glob("*.jpg")):
+        rgb = cv2.dnn.blobFromImage(read_image(path), 1 / 255, (160, 160), swapRB=True)
+        scores = net.run(None, {"input": (rgb - mean) / std})[0][0, -9:]
+        yield path.stem, labels[scores.argmax()]
 
 
 def classify(task, root):
-    with np.load(MODELS / f"{task}.npz") as model:
-        weights = model["weights"]
-        bias = model["bias"]
-        classes = model["classes"]
-        reject_weights = model.get("reject_weights")
-        reject_bias = model.get("reject_bias")
-    face_embedding = weights.shape[1] > HOG.getDescriptorSize() + 16 * 16
+    if task == "age":
+        yield from classify_age(root)
+        return
+    with np.load(MODELS / f"{task}.npz") as archive:
+        model = dict(archive)
     for path in sorted((root / "img").glob("*.jpg")):
         image = read_image(path)
-        if task == "gestures" and weights.shape[1] == 2560:
-            features = object_features(image)
-        else:
-            features = classification_features(task, image, face_embedding=face_embedding)
-        index = (weights @ features + bias).argmax()
-        label = classes[index]
-        if reject_weights is not None and label != "no_gesture":
+        if task == "mood":
+            yield path.stem, mood_label(model, expression_features(image))
+            continue
+        features = gesture_features(image)
+        index = (model["weights"] @ features + model["bias"]).argmax()
+        label = model["classes"][index]
+        if label != "no_gesture":
             context = np.concatenate((normalize_features(embedding(image, 160)), features))
-            if reject_weights @ context + reject_bias[index] >= 0:
+            if model["reject_weights"] @ context + model["reject_bias"][index] >= 0:
                 label = "no_gesture"
         yield path.stem, label
 
 
-def classification_features(task, image, face_embedding=True):
-    if task == "gestures":
-        return gesture_features(image)
-    if task == "mood":
-        h, w = image.shape[:2]
-        a, b = int(h * 0.13), int(w * 0.13)
-        net = expression_encoder()
-        net.setInput(cv2.dnn.blobFromImage(
-            image[a:h-a, b:w-b], 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True
-        ))
-        return net.forward("onnx_node_output_0!481").ravel()
-    gradients = image_features(image)
-    if task == "age" and face_embedding:
-        return np.concatenate((gradients, embedding(image, 96)))
-    return gradients
+def mood_label(model, features):
+    x = (features - model["mean"]) / model["scale"]
+    # Squared distances to the support vectors without allocating a matrix per face.
+    distances = model["norms"] + x @ x - 2 * (model["vectors"] @ x)
+    kernel = np.exp(-model["gamma"] * np.maximum(distances, 0))
+    margins = model["dual"] @ kernel + model["bias"]
+    winners = np.where(margins > 0, model["left"], model["right"])
+    return model["classes"][np.bincount(winners).argmax()]
+
+
+def expression_features(image, margin=0.13):
+    h, w = image.shape[:2]
+    a, b = int(h * margin), int(w * margin)
+    net = expression_encoder()
+    net.setInput(cv2.dnn.blobFromImage(
+        image[a:h-a, b:w-b], 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True
+    ))
+    return net.forward("onnx_node_output_0!481").ravel()
 
 
 @lru_cache(maxsize=1)
@@ -82,19 +86,19 @@ def expression_encoder():
 def gesture_features(image):
     rgb = cv2.cvtColor(cv2.resize(image, (256, 192)), cv2.COLOR_BGR2RGB)
     inputs = rgb.transpose(2, 0, 1)[None].astype(np.float32) / 255
-    predictions = gesture_encoder().run(None, {"input": inputs})[0][0]
+    predictions = onnx_encoder("hagrid-yolox.onnx").run(None, {"input": inputs})[0][0]
     return (predictions[:, 4:5] * predictions[:, 5:]).max(axis=0)
 
 
 @lru_cache(maxsize=1)
-def gesture_encoder():
+def onnx_encoder(filename):
     import onnxruntime
 
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 1
     options.inter_op_num_threads = 1
     return onnxruntime.InferenceSession(
-        (MODELS / "hagrid-yolox.onnx").read_bytes(),
+        (MODELS / filename).read_bytes(),
         sess_options=options,
         providers=["CPUExecutionProvider"],
     )

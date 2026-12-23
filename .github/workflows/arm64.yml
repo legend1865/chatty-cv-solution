@@ -28,7 +28,7 @@ jobs:
         run: |
           mkdir -p smoke/in/img smoke/in/clips smoke/in/train/{item01,item02} smoke/out
           docker run --rm --network none --read-only chatty-cv-solution:latest \
-            python -c "import numpy as np; from pathlib import Path; files=sorted(p.stem for p in Path('models').glob('*.npz')); assert files == ['age', 'asd_av', 'asd_v', 'gestures', 'mood', 'teach']; assert all(np.load(f'models/{name}.npz').files for name in files)"
+            python -c "import numpy as np; from pathlib import Path; files=sorted(p.stem for p in Path('models').glob('*.npz')); assert files == ['asd_av', 'asd_v', 'gestures', 'mood', 'teach']; assert all(np.load(f'models/{name}.npz').files for name in files)"
           docker run --rm --network none -v "$PWD/smoke/in:/in" chatty-cv-solution:latest \
             python -c "import cv2,numpy as np; assert cv2.imwrite('/in/img/sample.jpg', np.full((64,64,3), 127, np.uint8))"
           for label in item01 item02; do
@@ -67,6 +67,24 @@ jobs:
               /solution/run asd /in "/out/asd_${variant}.csv" --variant "$variant"
             test "$(wc -l < "smoke/out/asd_${variant}.csv")" = 2
           done
+      - name: Benchmark synthetic faces on ARM64
+        run: |
+          set -o pipefail
+          mkdir -p smoke/bench/img
+          for i in {1..100}; do cp smoke/in/img/sample.jpg "smoke/bench/img/$i.jpg"; done
+          echo '## ARM64 runner, 100 synthetic faces, single CPU, warm process' >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm -i --network none --read-only --cpus 1 --memory 1g \
+            -v "$PWD/smoke/bench:/in:ro" chatty-cv-solution:latest python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          from time import perf_counter
+          from vision import classify
+          for task in ("age", "mood"):
+              next(classify(task, Path("/in")))
+              start = perf_counter()
+              results = list(classify(task, Path("/in")))
+              assert len(results) == 100
+              print(f"- {task} {(perf_counter()-start)*10:.2f} ms/face")
+          PY
       - name: Export image
         run: docker save chatty-cv-solution:latest | gzip > solution.tar.gz
       - uses: actions/upload-artifact@v4

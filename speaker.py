@@ -73,6 +73,18 @@ def visual_features(frames, row, extended=False):
     return np.asarray(features, dtype=np.float32)
 
 
+def track_context(track, peers):
+    # Compare recent mouth movement to the other faces and the track's own baseline.
+    indices = [2, 6, 9, 10, 11, 13, 14, 16, 18, 20, 23, 27, 31]
+    values = np.asarray(track)[:, indices]
+    recent = values[-3:].mean(axis=0)
+    peak = np.asarray(peers)[:, indices].max(axis=0)
+    return np.concatenate((
+        recent, recent / (0.01 + peak), values[-1] / (0.01 + peak),
+        recent / (0.01 + values.mean(axis=0)),
+    ))
+
+
 def samples(root, variant, extended=False):
     meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
     clips = root / "clips"
@@ -88,6 +100,7 @@ def samples(root, variant, extended=False):
         video = cv2.VideoCapture(str(clips / f"{clip}.mp4"))
         frames = deque(maxlen=5)
         history = defaultdict(lambda: deque(maxlen=8 if extended else 4))
+        baseline = defaultdict(lambda: deque(maxlen=25))
         frame_index = -1
         try:
             for time, detections in groupby(track_rows, key=lambda row: float(row["t_s"])):
@@ -113,7 +126,12 @@ def samples(root, variant, extended=False):
                             previous, values.std(axis=0), values[-min(3, len(values))] - visual,
                             [visual[2] / max(population, 1e-6), len(current), len(track)],
                         ))
-                    yield row, np.concatenate((visual, previous, sound))
+                    context = []
+                    if extended:
+                        recent = baseline[row["face_id"]]
+                        recent.append(visual)
+                        context = track_context(recent, [v for _, v in current])
+                    yield row, np.concatenate((context, visual, previous, sound))
         finally:
             video.release()
 

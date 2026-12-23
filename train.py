@@ -12,10 +12,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 from sklearn.utils.class_weight import compute_sample_weight
 
 from speaker import samples, tree_logit
-from vision import MODELS, classification_features, embedding, normalize_features, object_features, object_match, read_image
+from vision import MODELS, expression_features, gesture_features, mood_label, embedding, normalize_features, object_features, object_match, read_image
 
 
 def rows(path):
@@ -23,17 +24,37 @@ def rows(path):
         return list(csv.DictReader(stream))
 
 
-def fit(name, features, labels, **extra):
-    offsets = gesture_offsets(features, labels) if name == "gestures" else {}
-    if name == "mood":
-        offsets = {"calm": 1.0}
+def fit_mood(features, labels):
     scaler = StandardScaler().fit(features)
-    strength = {"age": 0.0001, "gestures": 1, "mood": 0.01}
-    classifier = LogisticRegression(C=strength[name], class_weight="balanced", max_iter=500)
+    x = scaler.transform(features)
+    clf = SVC(C=6, gamma=0.5 / x.shape[1], class_weight="balanced").fit(x, labels)
+    vectors = clf.support_vectors_.astype(np.float32)
+    left, right = np.triu_indices(len(clf.classes_), 1)
+    dual = np.zeros((len(left), len(vectors)))
+    # libsvm packs coefficients by class. Expand to one row per class pair.
+    boundaries = np.r_[0, clf.n_support_.cumsum()]
+    for row, (i, j) in enumerate(zip(left, right)):
+        for group, source in ((i, j - 1), (j, i)):
+            part = slice(boundaries[group], boundaries[group + 1])
+            dual[row, part] = clf.dual_coef_[source, part]
+    model = dict(
+        vectors=vectors, norms=(vectors ** 2).sum(axis=1), dual=dual,
+        mean=scaler.mean_.astype(np.float32), scale=scaler.scale_.astype(np.float32),
+        gamma=clf.gamma, bias=clf.intercept_, left=left, right=right, classes=clf.classes_,
+    )
+    exported = [mood_label(model, f) for f in features[::31]]
+    np.testing.assert_array_equal(exported, clf.predict(x[::31]))
+    np.savez_compressed(MODELS / "mood.npz", **model)
+
+
+def fit_gestures(features, labels, **extra):
+    offsets = gesture_offsets(features, labels)
+    scaler = StandardScaler().fit(features)
+    classifier = LogisticRegression(C=1, class_weight="balanced", max_iter=500)
     classifier.fit(scaler.transform(features), labels)
     weights = classifier.coef_ / scaler.scale_
     np.savez_compressed(
-        MODELS / f"{name}.npz", weights=weights.astype(np.float32),
+        MODELS / "gestures.npz", weights=weights.astype(np.float32),
         bias=(classifier.intercept_ - weights @ scaler.mean_
               + [offsets.get(label, 0) for label in classifier.classes_]).astype(np.float32),
         classes=classifier.classes_,
@@ -95,13 +116,16 @@ def train_images(data, task, field):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
         if task == "gestures":
             context.append(embedding(image, 160))
-        views = (image,) if task != "gestures" else (image, image[:, ::-1])
-        for view in views:
-            features.append(classification_features(task, view))
-            labels.append(row[field])
+            features.extend((gesture_features(image), gesture_features(image[:, ::-1])))
+            labels.extend([row[field]] * 2)
+        else:
+            features.extend(expression_features(image, margin) for margin in (0.08, 0.13, 0.19))
+            labels.extend([row[field]] * 3)
     features, labels = np.stack(features), np.array(labels)
-    extra = train_rejection(np.stack(context), features[::2], labels[::2]) if context else {}
-    fit(task, features, labels, **extra)
+    if task == "mood":
+        fit_mood(features, labels)
+    else:
+        fit_gestures(features, labels, **train_rejection(np.stack(context), features[::2], labels[::2]))
 
 
 def train_asd(data):
@@ -114,7 +138,7 @@ def train_asd(data):
         labels.append(truth[key(row)])
     features = np.stack(features)
     for name, inputs, cutoff in (
-        ("asd_av", features, 0.45), ("asd_v", features[:, :-12], 0.425),
+        ("asd_av", features, 0.475), ("asd_v", features[:, :-12], 0.45),
     ):
         model = HistGradientBoostingClassifier(max_iter=140, max_leaf_nodes=4, random_state=42)
         model.fit(inputs, labels, sample_weight=compute_sample_weight("balanced", labels))
@@ -152,9 +176,9 @@ def train_teach(data):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
-    parser.add_argument("--tasks", nargs="+", choices=("age", "mood", "gestures", "teach", "asd"))
+    parser.add_argument("--tasks", nargs="+", choices=("mood", "gestures", "teach", "asd"))
     args = parser.parse_args()
-    columns = {"age": "age_group", "mood": "mood", "gestures": "gesture"}
+    columns = {"mood": "mood", "gestures": "gesture"}
     MODELS.mkdir(exist_ok=True)
     for task in args.tasks or (*columns, "teach", "asd"):
         print(f"Training {task}", flush=True)
