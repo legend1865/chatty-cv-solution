@@ -7,6 +7,8 @@ import numpy as np
 
 cv2.setNumThreads(1)
 MODELS = Path(__file__).resolve().parent / "models"
+CALM_BONUS = 0.45
+MOOD_NEIGHBORS = 50
 
 
 def read_image(path):
@@ -39,14 +41,14 @@ def age_features(image):
 def classify(task, root):
     with np.load(MODELS / f"{task}.npz") as archive:
         model = dict(archive)
+    if task == "mood":
+        yield from classify_mood(root, model)
+        return
     for path in sorted((root / "img").glob("*.jpg")):
         image = read_image(path)
         if task == "age":
             logits = model["weights"] @ age_features(image) + model["bias"]
             yield path.stem, model["classes"][logits.argmax()]
-            continue
-        if task == "mood":
-            yield path.stem, mood_label(model, expression_features(image))
             continue
         features = gesture_features(image)
         index = (model["weights"] @ features + model["bias"]).argmax()
@@ -58,24 +60,63 @@ def classify(task, root):
         yield path.stem, label
 
 
-def mood_label(model, features):
+def mood_labels(model, features):
     x = (features - model["mean"]) / model["scale"]
-    # Squared distances to the support vectors without allocating a matrix per face.
-    distances = model["norms"] + x @ x - 2 * (model["vectors"] @ x)
+    distances = model["norms"] + (x ** 2).sum(axis=1, keepdims=True) - 2 * (x @ model["vectors"].T)
     kernel = np.exp(-model["gamma"] * np.maximum(distances, 0))
-    margins = model["dual"] @ kernel + model["bias"]
+    margins = kernel @ model["dual"].T + model["bias"]
+    # Favor calm in close pairwise decisions (grouped dev validation).
+    shift = CALM_BONUS * (model["classes"] == "calm")
+    margins += shift[model["left"]] - shift[model["right"]]
     winners = np.where(margins > 0, model["left"], model["right"])
-    return model["classes"][np.bincount(winners).argmax()]
+    return model["classes"][[np.bincount(row).argmax() for row in winners]]
 
 
 def expression_features(image, margin=0.13):
     h, w = image.shape[:2]
     a, b = int(h * margin), int(w * margin)
+    crop = image[a:h-a, b:w-b]
     net = expression_encoder()
     net.setInput(cv2.dnn.blobFromImage(
-        image[a:h-a, b:w-b], 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True
+        crop, 1 / 127.5, (112, 112), (127.5,) * 3, swapRB=True
     ))
-    return net.forward("onnx_node_output_0!481").ravel()
+    spatial, deep, final = net.forward([
+        "onnx_node_output_0!473", "onnx_node_output_0!476", "onnx_node_output_0!481",
+    ])
+    features = np.concatenate((
+        final[0], deep[0].mean((1, 2)), spatial[0].mean((1, 2)),
+        spatial[0].std((1, 2)), spatial[0, :, 3:, :].mean((1, 2)),
+    ))
+    gray = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (64, 64))
+    style = cv2.resize(cv2.equalizeHist(gray), (20, 20)).ravel().astype(np.float32)
+    return features, style
+
+
+def expression_offsets(reference, styles):
+    # Subtract a local appearance baseline, keeping the global feature mean.
+    offsets = np.zeros_like(reference)
+    if len(reference) <= MOOD_NEIGHBORS:
+        return offsets
+    styles = normalize_features(styles - styles.mean(axis=1, keepdims=True))
+    center = reference.mean(axis=0)
+    for start in range(0, len(styles), 64):
+        scores = styles[start:start + 64] @ styles.T
+        nearest = np.argpartition(-scores, MOOD_NEIGHBORS - 1, axis=1)[:, :MOOD_NEIGHBORS]
+        offsets[start:start + len(scores)] = 0.75 * (reference[nearest].mean(axis=1) - center)
+    return offsets
+
+
+def classify_mood(root, model):
+    paths = sorted((root / "img").glob("*.jpg"))
+    if not paths:
+        return
+    features, styles = zip(*(expression_features(read_image(p)) for p in paths))
+    features = np.stack(features)
+    features -= expression_offsets(features, np.stack(styles))
+    for start in range(0, len(paths), 64):
+        labels = mood_labels(model, features[start:start + 64])
+        for path, label in zip(paths[start:start + 64], labels):
+            yield path.stem, label
 
 
 @lru_cache(maxsize=1)

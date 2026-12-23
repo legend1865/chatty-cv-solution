@@ -7,7 +7,36 @@ from itertools import groupby
 import cv2
 import numpy as np
 
-from vision import MODELS
+from vision import MODELS, onnx_encoder
+
+VAD_WINDOWS = (1, 4, 10, 20, 40)
+AUDIO_WIDTH = 12 + len(VAD_WINDOWS)
+
+
+class SpeechHistory:
+    """Consume only complete 32 ms chunks up to the requested timestamp."""
+
+    def __init__(self, audio, rate):
+        if rate != 16000:
+            raise ValueError("Expected 16 kHz audio")
+        self.audio = np.pad(audio.astype(np.float32), (64, 0))
+        self.state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.position = 0
+        self.scores = deque(maxlen=max(VAD_WINDOWS))
+        self.net = onnx_encoder("silero-vad.onnx")
+
+    def features(self, time):
+        end = min(int(time * 16000), len(self.audio) - 64)
+        while self.position + 512 <= end:
+            # First 64 samples are context from the preceding chunk.
+            chunk = self.audio[None, self.position:self.position + 576]
+            score, self.state = self.net.run(None, {
+                "input": chunk, "state": self.state, "sr": np.array(16000, np.int64),
+            })
+            self.scores.append(score.item())
+            self.position += 512
+        values = np.asarray(self.scores)
+        return [values[-k:].mean() if values.size else 0 for k in VAD_WINDOWS]
 
 
 def audio_features(audio, rate, time):
@@ -85,6 +114,17 @@ def track_context(track, peers):
     ))
 
 
+def track_dynamics(track):
+    # Short-term changes relative to the variability over the whole recent track.
+    indices = [0, 1, 2, 6, 7, 9, 10, 11, 15, 16, 17, 18, 19, 20, 21, 22, 25, 26, 29, 30, 33, 34]
+    values = np.asarray(track)[:, indices]
+    changes = np.abs(np.diff(values, axis=0)) if len(values) > 1 else np.zeros_like(values)
+    return np.concatenate((
+        changes[-3:].mean(axis=0), changes[-7:].mean(axis=0),
+        values[-5:].std(axis=0) / (values.std(axis=0) + 0.01),
+    ))
+
+
 def samples(root, variant, extended=False):
     meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
     clips = root / "clips"
@@ -96,6 +136,7 @@ def samples(root, variant, extended=False):
             with wave.open(str(clips / f"{clip}.wav"), "rb") as wav:
                 rate = wav.getframerate()
                 audio = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2") / 32768
+            speech = SpeechHistory(audio, rate)
         fps = float(meta["clips"][clip]["fps"])
         video = cv2.VideoCapture(str(clips / f"{clip}.mp4"))
         frames = deque(maxlen=5)
@@ -111,7 +152,7 @@ def samples(root, variant, extended=False):
                         raise ValueError(f"{clip}: missing video frame {frame_index + 1}")
                     frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
                     frame_index += 1
-                sound = audio_features(audio, rate, time) if rate else []
+                sound = audio_features(audio, rate, time) + speech.features(time) if rate else []
                 current = [(row, visual_features(frames, row, extended)) for row in detections]
                 population = max(visual[2] for _, visual in current)
                 for row, visual in current:
@@ -130,7 +171,9 @@ def samples(root, variant, extended=False):
                     if extended:
                         recent = baseline[row["face_id"]]
                         recent.append(visual)
-                        context = track_context(recent, [v for _, v in current])
+                        context = np.concatenate((
+                            track_dynamics(recent), track_context(recent, [v for _, v in current]),
+                        ))
                     yield row, np.concatenate((context, visual, previous, sound))
         finally:
             video.release()

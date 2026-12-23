@@ -13,3 +13,7 @@
 ## YOLOX Tiny
 
 `hagrid-yolox.onnx` is Christian Mills’s unmodified YOLOX Tiny model trained on HaGRID Sample 30K 384p. Its model card specifies the MIT license. [Model weights](https://huggingface.co/cj-mills/yolox-hagrid-onnx)
+
+## Silero VAD
+
+`silero-vad.onnx` is the unmodified [Silero VAD v5.1.2 ONNX model](https://github.com/snakers4/silero-vad/blob/v5.1.2/src/silero_vad/data/silero_vad.onnx) distributed by the Silero Team under the MIT license. See LICENSE-MIT-Silero.txt.

@@ -15,8 +15,11 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 from sklearn.utils.class_weight import compute_sample_weight
 
-from speaker import samples, tree_logit
-from vision import MODELS, age_features, expression_features, gesture_features, mood_label, embedding, normalize_features, object_features, object_match, read_image
+from speaker import AUDIO_WIDTH, samples, tree_logit
+from vision import (
+    CALM_BONUS, MODELS, age_features, embedding, expression_features, expression_offsets,
+    gesture_features, mood_labels, normalize_features, object_features, object_match, read_image,
+)
 
 
 def rows(path):
@@ -27,7 +30,7 @@ def rows(path):
 def fit_mood(features, labels):
     scaler = StandardScaler().fit(features)
     x = scaler.transform(features)
-    clf = SVC(C=6, gamma=0.5 / x.shape[1], class_weight="balanced").fit(x, labels)
+    clf = SVC(C=5, gamma=0.3 / x.shape[1], class_weight="balanced").fit(x, labels)
     vectors = clf.support_vectors_.astype(np.float32)
     left, right = np.triu_indices(len(clf.classes_), 1)
     dual = np.zeros((len(left), len(vectors)))
@@ -42,8 +45,12 @@ def fit_mood(features, labels):
         mean=scaler.mean_.astype(np.float32), scale=scaler.scale_.astype(np.float32),
         gamma=clf.gamma, bias=clf.intercept_, left=left, right=right, classes=clf.classes_,
     )
-    exported = [mood_label(model, f) for f in features[::31]]
-    np.testing.assert_array_equal(exported, clf.predict(x[::31]))
+    clf.decision_function_shape = "ovo"
+    margins = clf.decision_function(x[::31])
+    shift = CALM_BONUS * (clf.classes_ == "calm")
+    winners = np.where(margins + shift[left] - shift[right] > 0, left, right)
+    expected = clf.classes_[[np.bincount(row).argmax() for row in winners]]
+    np.testing.assert_array_equal(mood_labels(model, features[::31]), expected)
     np.savez_compressed(MODELS / "mood.npz", **model)
 
 
@@ -112,6 +119,7 @@ def train_images(data, task, field):
     dev = data / task / "dev"
     features, labels = [], []
     context = []
+    styles = []
     for row in rows(dev / "labels.csv"):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
         if task == "age":
@@ -122,11 +130,16 @@ def train_images(data, task, field):
             features.extend((gesture_features(image), gesture_features(image[:, ::-1])))
             labels.extend([row[field]] * 2)
         else:
-            features.extend(expression_features(image, margin) for margin in (0.08, 0.13, 0.19))
+            for margin in (0.08, 0.13, 0.19):
+                feature, style = expression_features(image, margin)
+                features.append(feature)
+                if margin == 0.13:
+                    styles.append(style)
             labels.extend([row[field]] * 3)
     features, labels = np.stack(features), np.array(labels)
     if task == "mood":
-        fit_mood(features, labels)
+        offsets = expression_offsets(features[1::3], np.stack(styles))
+        fit_mood(features - np.repeat(offsets, 3, axis=0), labels)
     else:
         extra = train_rejection(np.stack(context), features[::2], labels[::2]) if context else {}
         fit_linear(task, features, labels, **extra)
@@ -142,7 +155,7 @@ def train_asd(data):
         labels.append(truth[key(row)])
     features = np.stack(features)
     for name, inputs, cutoff in (
-        ("asd_av", features, 0.475), ("asd_v", features[:, :-12], 0.45),
+        ("asd_av", features, 0.475), ("asd_v", features[:, :-AUDIO_WIDTH], 0.425),
     ):
         model = HistGradientBoostingClassifier(max_iter=140, max_leaf_nodes=4, random_state=42)
         model.fit(inputs, labels, sample_weight=compute_sample_weight("balanced", labels))
