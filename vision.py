@@ -25,26 +25,26 @@ def write_csv(path, fields, rows):
         writer.writerows(rows)
 
 
-def classify_age(root):
-    # FairFace bins 0-2, 3-9, 10-19, 20-29, ..., 70+.
-    labels = ("child", "child", "teen") + ("adult",) * 6
+def age_features(image):
     net = onnx_encoder("fairface-int8.onnx")
     mean = np.array([0.485, 0.456, 0.406], np.float32)[None, :, None, None]
     std = np.array([0.229, 0.224, 0.225], np.float32)[None, :, None, None]
-    for path in sorted((root / "img").glob("*.jpg")):
-        rgb = cv2.dnn.blobFromImage(read_image(path), 1 / 255, (160, 160), swapRB=True)
-        scores = net.run(None, {"input": (rgb - mean) / std})[0][0, -9:]
-        yield path.stem, labels[scores.argmax()]
+    h, w = image.shape[:2]
+    a, b = int(h * 0.07), int(w * 0.07)
+    rgb = cv2.dnn.blobFromImage(image[a:h-a, b:w-b], 1 / 255, (128, 128), swapRB=True)
+    scores = net.run(None, {"input": (rgb - mean) / std})[0][0, -9:]
+    return scores - scores.mean()
 
 
 def classify(task, root):
-    if task == "age":
-        yield from classify_age(root)
-        return
     with np.load(MODELS / f"{task}.npz") as archive:
         model = dict(archive)
     for path in sorted((root / "img").glob("*.jpg")):
         image = read_image(path)
+        if task == "age":
+            logits = model["weights"] @ age_features(image) + model["bias"]
+            yield path.stem, model["classes"][logits.argmax()]
+            continue
         if task == "mood":
             yield path.stem, mood_label(model, expression_features(image))
             continue

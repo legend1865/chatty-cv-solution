@@ -16,7 +16,7 @@ from sklearn.svm import SVC
 from sklearn.utils.class_weight import compute_sample_weight
 
 from speaker import samples, tree_logit
-from vision import MODELS, expression_features, gesture_features, mood_label, embedding, normalize_features, object_features, object_match, read_image
+from vision import MODELS, age_features, expression_features, gesture_features, mood_label, embedding, normalize_features, object_features, object_match, read_image
 
 
 def rows(path):
@@ -47,14 +47,14 @@ def fit_mood(features, labels):
     np.savez_compressed(MODELS / "mood.npz", **model)
 
 
-def fit_gestures(features, labels, **extra):
-    offsets = gesture_offsets(features, labels)
+def fit_linear(task, features, labels, **extra):
+    offsets = gesture_offsets(features, labels) if task == "gestures" else {}
     scaler = StandardScaler().fit(features)
-    classifier = LogisticRegression(C=1, class_weight="balanced", max_iter=500)
+    classifier = LogisticRegression(C=10 if task == "age" else 1, class_weight="balanced", max_iter=500)
     classifier.fit(scaler.transform(features), labels)
     weights = classifier.coef_ / scaler.scale_
     np.savez_compressed(
-        MODELS / "gestures.npz", weights=weights.astype(np.float32),
+        MODELS / f"{task}.npz", weights=weights.astype(np.float32),
         bias=(classifier.intercept_ - weights @ scaler.mean_
               + [offsets.get(label, 0) for label in classifier.classes_]).astype(np.float32),
         classes=classifier.classes_,
@@ -114,7 +114,10 @@ def train_images(data, task, field):
     context = []
     for row in rows(dev / "labels.csv"):
         image = read_image(dev / "input" / "img" / f'{row["id"]}.jpg')
-        if task == "gestures":
+        if task == "age":
+            features.append(age_features(image))
+            labels.append(row[field])
+        elif task == "gestures":
             context.append(embedding(image, 160))
             features.extend((gesture_features(image), gesture_features(image[:, ::-1])))
             labels.extend([row[field]] * 2)
@@ -125,7 +128,8 @@ def train_images(data, task, field):
     if task == "mood":
         fit_mood(features, labels)
     else:
-        fit_gestures(features, labels, **train_rejection(np.stack(context), features[::2], labels[::2]))
+        extra = train_rejection(np.stack(context), features[::2], labels[::2]) if context else {}
+        fit_linear(task, features, labels, **extra)
 
 
 def train_asd(data):
@@ -176,9 +180,9 @@ def train_teach(data):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
-    parser.add_argument("--tasks", nargs="+", choices=("mood", "gestures", "teach", "asd"))
+    parser.add_argument("--tasks", nargs="+", choices=("age", "mood", "gestures", "teach", "asd"))
     args = parser.parse_args()
-    columns = {"mood": "mood", "gestures": "gesture"}
+    columns = {"age": "age_group", "mood": "mood", "gestures": "gesture"}
     MODELS.mkdir(exist_ok=True)
     for task in args.tasks or (*columns, "teach", "asd"):
         print(f"Training {task}", flush=True)
